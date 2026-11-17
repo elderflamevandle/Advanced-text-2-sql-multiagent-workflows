@@ -311,6 +311,10 @@ def _default_manager_factory(db_type: str, **params):
 
 
 def _engine_is_persistent(engine: Engine) -> bool:
+    from database.metadata import is_ephemeral_engine  # noqa: PLC0415
+
+    if is_ephemeral_engine(engine):
+        return False  # throwaway store on a temporary file (database/metadata.py)
     url = engine.url
     if url.get_backend_name() != "sqlite":
         return True

@@ -92,9 +92,9 @@ def reconcile(tenant_id, connection_id, *, store=None) -> CatalogStatus:
     return status
 
 
-def _work(tenant_id, connection_id, force: bool) -> CatalogStatus:
+def _work(tenant_id, connection_id, force: bool, describe=None) -> CatalogStatus:
     try:
-        return builder.build_catalog(tenant_id, connection_id, force=force)
+        return builder.build_catalog(tenant_id, connection_id, force=force, describe=describe)
     except BaseException as exc:  # noqa: BLE001 - nothing may escape the worker
         logger.error("Catalog build worker failed (%s)", type(exc).__name__)
         try:
@@ -104,7 +104,7 @@ def _work(tenant_id, connection_id, force: bool) -> CatalogStatus:
             return CatalogStatus(state=ERROR, error="Catalog build failed.")
 
 
-def start_build(tenant_id, connection_id, *, force=False) -> CatalogStatus:
+def start_build(tenant_id, connection_id, *, force=False, describe=None) -> CatalogStatus:
     """Start a build in the background and return the status at once.
 
     If a build of this connection is already running (here, or in another process with a
@@ -136,7 +136,8 @@ def start_build(tenant_id, connection_id, *, force=False) -> CatalogStatus:
             store.set_status(tenant_id, connection_id, state=BUILDING, progress=0.0,
                              error=None, started_at=_now(), finished_at=None)
             status = store.status(tenant_id, connection_id)
-            future = _get_executor().submit(_work, tenant_id, connection_id, bool(force))
+            future = _get_executor().submit(_work, tenant_id, connection_id, bool(force),
+                                             describe)
             _running[key] = future
         except Exception as exc:  # noqa: BLE001
             logger.error("start_build: could not start (%s)", type(exc).__name__)

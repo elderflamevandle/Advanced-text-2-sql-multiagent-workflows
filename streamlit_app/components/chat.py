@@ -110,6 +110,13 @@ def _llm_credentials():
 
 def submit_query(user_query: str):
     """Process a new user query: add to history, run graph, stream response, store result."""
+    from demo import admit_question
+
+    refusal = admit_question(st.session_state)
+    if refusal:
+        st.warning(refusal)
+        return
+
     # Add user message
     st.session_state.messages.append({"role": "user", "content": user_query})
     with st.chat_message("user"):

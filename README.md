@@ -204,6 +204,41 @@ print(result["generated_sql"])
 
 ---
 
+## Deploy the demo on Streamlit Community Cloud
+
+The Streamlit app can run as a public demo on [Streamlit Community Cloud](https://share.streamlit.io). Visitors get the bundled Chinook sample database and ask questions in the browser. Nothing has to be installed on their side.
+
+Demo mode (`T2S_DEMO_MODE`) is what makes a public link safe:
+
+- Only the sample database can be used. Database hosts on private networks and file paths outside `data/` are refused.
+- The app's API key stays on the server. The key fields in the sidebar start empty and are only for a visitor's own key.
+- Questions on the app's key are limited, per session and per hour. Visitors who paste their own Groq key are not limited.
+- An optional password keeps the app to people you give it to.
+
+To deploy:
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub and click **Create app**.
+2. Pick this repository, branch `main`, and main file path `streamlit_app/app.py`.
+3. Under **Advanced settings**, choose Python 3.12 and paste the secrets below.
+4. Click **Deploy**. The first build takes a few minutes. Your app gets a `*.streamlit.app` URL to share.
+
+```toml
+T2S_DEMO_MODE = "true"
+GROQ_API_KEY = "gsk_..."                     # the app's shared key; leave out to make visitors bring their own
+T2S_DEMO_MAX_QUESTIONS_PER_SESSION = "20"    # optional, default 20
+T2S_DEMO_MAX_QUESTIONS_PER_HOUR = "200"      # optional, default 200, across all visitors
+# T2S_DEMO_PASSWORD = "choose-one"           # optional: ask for a password first
+```
+
+Dependencies come from `streamlit_app/requirements.txt`. Community Cloud reads it before the `uv.lock` in the repository root. Every push to `main` redeploys the app.
+
+Things to know:
+
+- The question limits live in the app's memory. They reset when the app restarts, and each app instance counts separately. Set a spending limit on the Groq account as well.
+- Sessions, connections and the query log are kept in a temporary store that is wiped on restart.
+- The app sleeps after a period without visitors, and the next visitor waits while it starts again.
+- To test the demo settings locally, put the same values in `.streamlit/secrets.toml`. That file is git-ignored; never commit it.
+
 ## Running as a service
 
 The same pipeline can run as an HTTP API that several tenants share. Each tenant has its own API key, its own database connections and its own conversation threads. The Streamlit app does not need any of this.

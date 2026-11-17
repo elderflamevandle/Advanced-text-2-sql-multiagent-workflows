@@ -25,10 +25,18 @@ def _configure_local_defaults():
     * T2S_METADATA_URL: connections of UI sessions are throwaway, so they are kept in an
       in-memory store. Nothing is written to disk and no T2S_SECRET_KEY is needed.
 
-    Set these variables explicitly before exposing the app to other people.
+    Set these variables explicitly before exposing the app to other people, or set
+    T2S_DEMO_MODE=true, which locks them down (see demo.py).
     """
     from dotenv import load_dotenv
     load_dotenv()  # .env first, so the defaults below never override it
+
+    # On Streamlit Community Cloud keys and settings come from the app's secrets.
+    import streamlit as st
+    from demo import apply_demo_defaults, is_demo_mode, load_secrets_into_environ
+    load_secrets_into_environ(st.secrets)
+    if is_demo_mode():
+        apply_demo_defaults()
     os.environ.setdefault("T2S_ALLOW_FILE_DATABASES", "true")
     os.environ.setdefault("T2S_ALLOW_PRIVATE_HOSTS", "true")
     os.environ.setdefault("T2S_METADATA_URL", "sqlite://")
@@ -86,9 +94,13 @@ def init_session():
         "hitl_decision": None,
         "hitl_initial_sql": None,
         "last_state": None,  # last AgentState for Edit & Rerun
-        "groq_api_key": os.getenv("GROQ_API_KEY", ""),
-        "openai_api_key": os.getenv("OPENAI_API_KEY", ""),
-        "pinecone_api_key": os.getenv("PINECONE_API_KEY", ""),
+        # Keys typed into the sidebar by this visitor. Never pre-filled from the
+        # environment: a widget's value is sent to the browser, so the app's own keys
+        # would leak. An empty field means "use the key from the environment".
+        "groq_api_key": "",
+        "openai_api_key": "",
+        "pinecone_api_key": "",
+        "demo_questions_used": 0,
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -103,8 +115,27 @@ def reset_session():
 
 
 # --- Main app ---
+def _password_gate() -> bool:
+    """In demo mode with T2S_DEMO_PASSWORD set, ask for it once per session."""
+    from demo import demo_password, is_demo_mode, password_matches
+
+    if not (is_demo_mode() and demo_password()) or st.session_state.get("demo_unlocked"):
+        return True
+    st.title("Text-to-SQL Assistant")
+    with st.form("demo_password_form"):
+        entered = st.text_input("Password", type="password")
+        if st.form_submit_button("Enter"):
+            if password_matches(entered):
+                st.session_state["demo_unlocked"] = True
+                st.rerun()
+            st.error("Wrong password.")
+    return False
+
+
 def main():
     init_session()
+    if not _password_gate():
+        return
 
     from components.sidebar import render_sidebar
     render_sidebar()
