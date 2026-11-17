@@ -102,8 +102,22 @@ class ErrorInfo(BaseModel):
 
 class Usage(BaseModel):
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
+    # None when any call used a model with no price in config.yaml's llm.pricing: the cost
+    # is unknown, which is not the same as zero. Clients show "unknown".
+    estimated_cost_usd: float | None = 0.0
     calls: int = 0
+
+
+class NodeTiming(BaseModel):
+    node: str
+    duration_ms: float
+
+
+class Timings(BaseModel):
+    """Wall clock of the run and one entry per node execution, in order."""
+
+    total_ms: float = 0.0
+    nodes: list[NodeTiming] = []
 
 
 class PendingApproval(BaseModel):
@@ -128,6 +142,10 @@ class QueryResponse(BaseModel):
     # Set with status "needs_clarification": answer it with a new query on the same thread.
     clarification_question: str | None = None
     tables_used: list[str] = []
+    # Total latency and the per-node breakdown of this run.
+    timings: Timings = Timings()
+    # Langfuse trace id, when tracing is enabled (observability/tracing.py).
+    trace_id: str | None = None
 
 
 # -- catalog and feedback ----------------------------------------------------

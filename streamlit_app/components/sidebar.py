@@ -187,7 +187,13 @@ def _render_session_controls(show_hitl: bool) -> None:
     # Session cost ticker
     tokens = st.session_state.get("session_tokens", 0)
     cost = st.session_state.get("session_cost", 0.0)
-    st.caption(f"Session: {tokens:,} tokens | ${cost:.4f}")
+    # Some calls used a model with no price in config.yaml's llm.pricing: their cost is
+    # unknown, so the total is a lower bound and must not be shown as if it were exact.
+    if st.session_state.get("session_cost_unknown"):
+        cost_text = f"${cost:.4f} + unknown" if cost else "unknown"
+    else:
+        cost_text = f"${cost:.4f}"
+    st.caption(f"Session: {tokens:,} tokens | {cost_text}")
 
     if st.button("New Session / Clear Chat", key="clear_btn"):
         for key in list(st.session_state.keys()):

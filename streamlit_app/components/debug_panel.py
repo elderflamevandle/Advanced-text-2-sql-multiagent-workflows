@@ -101,7 +101,12 @@ def _render_usage_section(state: dict):
 
     import pandas as pd
     rows = []
+    unknown_models = set()
     for entry in usage_metadata:
+        # None means the model has no price in config.yaml's llm.pricing: unknown, not free.
+        cost = entry.get("estimated_cost_usd")
+        if cost is None:
+            unknown_models.add(str(entry.get("model", "?")))
         rows.append({
             "Node": entry.get("node_name", "?"),
             "Provider": entry.get("provider", "?"),
@@ -109,9 +114,17 @@ def _render_usage_section(state: dict):
             "In Tokens": entry.get("input_tokens", 0),
             "Out Tokens": entry.get("output_tokens", 0),
             "Total": entry.get("total_tokens", 0),
-            "Cost USD": f"${entry.get('estimated_cost_usd', 0.0):.6f}",
+            "Cost USD": "unknown" if cost is None else f"${cost:.6f}",
         })
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    priced = sum(e.get("estimated_cost_usd") or 0.0 for e in usage_metadata)
+    if unknown_models:
+        st.caption(f"Total cost: unknown — no price configured for "
+                   f"{', '.join(sorted(unknown_models))} "
+                   f"(at least ${priced:.6f} from the priced calls).")
+    else:
+        st.caption(f"Total cost: ${priced:.6f}")
 
     # Ragas score breakdown (conditional — evaluator_node may not be active)
     ragas_score = state.get("ragas_score")

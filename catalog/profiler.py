@@ -109,6 +109,10 @@ _SINGLE = {
     "privatekey": "credential", "salt": "credential",
     "mrn": "medical record identifier", "nhs": "medical record identifier",
     "patientid": "patient identifier",
+    # Clinician and member identifiers: personal identifiers, not surrogate keys.
+    "npi": "practitioner identifier", "npinumber": "practitioner identifier",
+    "dea": "practitioner identifier", "memberid": "member identifier",
+    "membernumber": "member identifier", "subscriberid": "member identifier",
 }
 # (all of these tokens, reason)
 _COMBOS: tuple[tuple[frozenset, str], ...] = tuple(

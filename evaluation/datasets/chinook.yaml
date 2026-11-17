@@ -1,0 +1,668 @@
+name: chinook
+db:
+  type: sqlite
+  path: data/chinook.db
+description: >
+  Chinook digital music store (11 tables, invoices from 2021-01-01 to 2025-12-22).
+  Every expected_sql in this file was executed against data/chinook.db and its result
+  inspected before the case was committed. Row order only matters where match is
+  'ordered', and every 'ordered' case sorts on values that are distinct in this data, so
+  the expected order is unambiguous.
+cases:
+  # ---------------------------------------------------------------- simple aggregates
+  - id: chinook-001
+    question: How many customers do we have?
+    match: scalar
+    expected_sql: SELECT COUNT(*) AS customer_count FROM Customer
+    expected_tables: [Customer]
+    tags: [aggregate]
+    difficulty: easy
+
+  - id: chinook-002
+    question: What is the total amount we have invoiced across all invoices?
+    match: scalar
+    expected_sql: SELECT ROUND(SUM(Total), 2) AS total_invoiced FROM Invoice
+    expected_tables: [Invoice]
+    tags: [aggregate]
+    difficulty: easy
+
+  - id: chinook-003
+    question: What is the average invoice total?
+    match: scalar
+    expected_sql: SELECT ROUND(AVG(Total), 2) AS average_invoice FROM Invoice
+    expected_tables: [Invoice]
+    tags: [aggregate]
+    difficulty: easy
+
+  - id: chinook-004
+    question: How many tracks are there in each media type? Give the media type name and the count.
+    match: set
+    expected_sql: |
+      SELECT mt.Name AS media_type, COUNT(*) AS track_count
+      FROM Track t
+      JOIN MediaType mt ON mt.MediaTypeId = t.MediaTypeId
+      GROUP BY mt.Name
+    expected_tables: [Track, MediaType]
+    tags: [aggregate, join, group-by]
+    difficulty: easy
+
+  - id: chinook-005
+    question: How many customers are there per country?
+    match: set
+    expected_sql: |
+      SELECT Country, COUNT(*) AS customer_count
+      FROM Customer
+      GROUP BY Country
+    expected_tables: [Customer]
+    tags: [aggregate, group-by]
+    difficulty: easy
+
+  - id: chinook-006
+    question: List the employees whose job title is Sales Support Agent.
+    match: rowcount
+    expected_sql: |
+      SELECT FirstName, LastName FROM Employee WHERE Title = 'Sales Support Agent'
+    expected_tables: [Employee]
+    tags: [filter]
+    difficulty: easy
+    note: Only the number of matching employees is checked, so the chosen columns are free.
+
+  - id: chinook-007
+    question: How many customers live in Brazil?
+    match: scalar
+    expected_sql: SELECT COUNT(*) AS brazilian_customers FROM Customer WHERE Country = 'Brazil'
+    expected_tables: [Customer]
+    tags: [filter, aggregate]
+    difficulty: easy
+
+  - id: chinook-008
+    question: Give me the first and last name of every customer in Brazil.
+    match: set
+    expected_sql: |
+      SELECT FirstName, LastName FROM Customer WHERE Country = 'Brazil'
+    expected_tables: [Customer]
+    tags: [filter]
+    difficulty: easy
+
+  # ---------------------------------------------------------------- joins (3 and 4 tables)
+  - id: chinook-009
+    question: Which albums do we carry by the artist AC/DC? List the album titles.
+    match: set
+    expected_sql: |
+      SELECT al.Title
+      FROM Album al
+      JOIN Artist ar ON ar.ArtistId = al.ArtistId
+      WHERE ar.Name = 'AC/DC'
+    expected_tables: [Album, Artist]
+    tags: [join, filter]
+    difficulty: easy
+
+  - id: chinook-010
+    question: Which artists have at least one track in the Heavy Metal genre? List the artist names.
+    match: set
+    expected_sql: |
+      SELECT DISTINCT ar.Name AS artist
+      FROM Track t
+      JOIN Genre g ON g.GenreId = t.GenreId
+      JOIN Album al ON al.AlbumId = t.AlbumId
+      JOIN Artist ar ON ar.ArtistId = al.ArtistId
+      WHERE g.Name = 'Heavy Metal'
+    expected_tables: [Track, Genre, Album, Artist]
+    tags: [join, distinct, filter]
+    difficulty: medium
+
+  - id: chinook-011
+    question: Which track names did the customer Helena Holy buy? List each track once.
+    match: set
+    expected_sql: |
+      SELECT DISTINCT t.Name AS track
+      FROM Customer c
+      JOIN Invoice i ON i.CustomerId = c.CustomerId
+      JOIN InvoiceLine il ON il.InvoiceId = i.InvoiceId
+      JOIN Track t ON t.TrackId = il.TrackId
+      WHERE c.FirstName = 'Helena' AND c.LastName LIKE 'Hol%'
+    expected_tables: [Customer, Invoice, InvoiceLine, Track]
+    tags: [join, distinct]
+    difficulty: medium
+    note: The surname is stored as "Holy" with an accent (Holý); a LIKE prefix avoids the accent.
+
+  - id: chinook-012
+    question: How much revenue has each sales support agent brought in through the customers they support?
+    match: set
+    expected_sql: |
+      SELECT e.FirstName || ' ' || e.LastName AS agent,
+             ROUND(SUM(i.Total), 2) AS revenue
+      FROM Employee e
+      JOIN Customer c ON c.SupportRepId = e.EmployeeId
+      JOIN Invoice i ON i.CustomerId = c.CustomerId
+      GROUP BY e.EmployeeId, e.FirstName, e.LastName
+    expected_tables: [Employee, Customer, Invoice]
+    tags: [join, aggregate, group-by]
+    difficulty: medium
+
+  - id: chinook-013
+    question: How many customers does each support agent look after?
+    match: set
+    expected_sql: |
+      SELECT e.FirstName || ' ' || e.LastName AS agent, COUNT(*) AS customers
+      FROM Employee e
+      JOIN Customer c ON c.SupportRepId = e.EmployeeId
+      GROUP BY e.EmployeeId, e.FirstName, e.LastName
+    expected_tables: [Employee, Customer]
+    tags: [join, aggregate, group-by]
+    difficulty: easy
+
+  # ---------------------------------------------------------------- ordered / top-N
+  - id: chinook-014
+    question: Which 3 customers have spent the most in total? Give the customer and the amount, highest first.
+    match: ordered
+    expected_sql: |
+      SELECT c.FirstName || ' ' || c.LastName AS customer,
+             ROUND(SUM(i.Total), 2) AS spent
+      FROM Customer c
+      JOIN Invoice i ON i.CustomerId = c.CustomerId
+      GROUP BY c.CustomerId, c.FirstName, c.LastName
+      ORDER BY spent DESC
+      LIMIT 3
+    expected_tables: [Customer, Invoice]
+    tags: [join, aggregate, order-by, top-n]
+    difficulty: medium
+    note: The top three totals (49.62, 47.62, 46.62) are distinct, so the order is unambiguous.
+
+  - id: chinook-015
+    question: Which 3 artists have earned the most revenue? Highest first.
+    match: ordered
+    expected_sql: |
+      SELECT ar.Name AS artist,
+             ROUND(SUM(il.UnitPrice * il.Quantity), 2) AS revenue
+      FROM InvoiceLine il
+      JOIN Track t ON t.TrackId = il.TrackId
+      JOIN Album al ON al.AlbumId = t.AlbumId
+      JOIN Artist ar ON ar.ArtistId = al.ArtistId
+      GROUP BY ar.ArtistId, ar.Name
+      ORDER BY revenue DESC
+      LIMIT 3
+    expected_tables: [InvoiceLine, Track, Album, Artist]
+    tags: [join, aggregate, order-by, top-n, revenue]
+    difficulty: hard
+    note: Revenue is UnitPrice * Quantity on the invoice line, not Invoice.Total.
+
+  - id: chinook-016
+    question: Which 3 employees generated the most revenue from their customers? Highest first.
+    match: ordered
+    expected_sql: |
+      SELECT e.FirstName || ' ' || e.LastName AS agent,
+             ROUND(SUM(i.Total), 2) AS revenue
+      FROM Employee e
+      JOIN Customer c ON c.SupportRepId = e.EmployeeId
+      JOIN Invoice i ON i.CustomerId = c.CustomerId
+      GROUP BY e.EmployeeId, e.FirstName, e.LastName
+      ORDER BY revenue DESC
+      LIMIT 3
+    expected_tables: [Employee, Customer, Invoice]
+    tags: [join, aggregate, order-by, top-n]
+    difficulty: medium
+
+  - id: chinook-017
+    question: Which 5 billing countries bring in the most revenue? Highest first.
+    match: ordered
+    expected_sql: |
+      SELECT BillingCountry, ROUND(SUM(Total), 2) AS revenue
+      FROM Invoice
+      GROUP BY BillingCountry
+      ORDER BY revenue DESC
+      LIMIT 5
+    expected_tables: [Invoice]
+    tags: [aggregate, order-by, top-n]
+    difficulty: medium
+
+  - id: chinook-018
+    question: Which 5 genres sold the most, by revenue? Highest first.
+    match: ordered
+    expected_sql: |
+      SELECT g.Name AS genre, ROUND(SUM(il.UnitPrice * il.Quantity), 2) AS revenue
+      FROM InvoiceLine il
+      JOIN Track t ON t.TrackId = il.TrackId
+      JOIN Genre g ON g.GenreId = t.GenreId
+      GROUP BY g.GenreId, g.Name
+      ORDER BY revenue DESC
+      LIMIT 5
+    expected_tables: [InvoiceLine, Track, Genre]
+    tags: [join, aggregate, order-by, top-n, revenue]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- anti-joins
+  - id: chinook-019
+    question: How many tracks have never been purchased?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(*) AS never_purchased
+      FROM Track t
+      WHERE NOT EXISTS (SELECT 1 FROM InvoiceLine il WHERE il.TrackId = t.TrackId)
+    expected_tables: [Track, InvoiceLine]
+    tags: [anti-join, aggregate]
+    difficulty: medium
+
+  - id: chinook-020
+    question: Which artists have no albums in the catalogue? List their names.
+    match: set
+    expected_sql: |
+      SELECT ar.Name AS artist
+      FROM Artist ar
+      WHERE NOT EXISTS (SELECT 1 FROM Album al WHERE al.ArtistId = ar.ArtistId)
+    expected_tables: [Artist, Album]
+    tags: [anti-join]
+    difficulty: medium
+
+  - id: chinook-021
+    question: Which customers have never been invoiced? List their names.
+    match: set
+    expected_sql: |
+      SELECT c.FirstName, c.LastName
+      FROM Customer c
+      WHERE NOT EXISTS (SELECT 1 FROM Invoice i WHERE i.CustomerId = c.CustomerId)
+    expected_tables: [Customer, Invoice]
+    tags: [anti-join, empty-result]
+    difficulty: medium
+    note: Every customer has at least one invoice, so the correct answer is an empty result.
+
+  - id: chinook-022
+    question: Which tracks are not on any playlist? Give their names.
+    match: rowcount
+    expected_sql: |
+      SELECT t.Name
+      FROM Track t
+      WHERE NOT EXISTS (SELECT 1 FROM PlaylistTrack pt WHERE pt.TrackId = t.TrackId)
+    expected_tables: [Track, PlaylistTrack]
+    tags: [anti-join, empty-result]
+    difficulty: medium
+    note: Also an empty result; only the row count is checked here.
+
+  # ---------------------------------------------------------------- self-join
+  - id: chinook-023
+    question: Which employee reports to which manager? Give the employee name and their manager's name.
+    match: set
+    expected_sql: |
+      SELECT e.FirstName || ' ' || e.LastName AS employee,
+             m.FirstName || ' ' || m.LastName AS manager
+      FROM Employee e
+      JOIN Employee m ON m.EmployeeId = e.ReportsTo
+    expected_tables: [Employee]
+    tags: [self-join]
+    difficulty: medium
+
+  - id: chinook-024
+    question: How many people report directly to Nancy Edwards?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(*) AS direct_reports
+      FROM Employee e
+      JOIN Employee m ON m.EmployeeId = e.ReportsTo
+      WHERE m.FirstName = 'Nancy' AND m.LastName = 'Edwards'
+    expected_tables: [Employee]
+    tags: [self-join, aggregate]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- ranking with ties
+  - id: chinook-025
+    question: Who are the top 4 customers by total spend? Include everyone tied at the cut-off.
+    match: set
+    expected_sql: |
+      WITH spend AS (
+        SELECT c.CustomerId,
+               c.FirstName || ' ' || c.LastName AS customer,
+               ROUND(SUM(i.Total), 2) AS spent
+        FROM Customer c
+        JOIN Invoice i ON i.CustomerId = c.CustomerId
+        GROUP BY c.CustomerId, c.FirstName, c.LastName
+      )
+      SELECT customer, spent
+      FROM (SELECT customer, spent, DENSE_RANK() OVER (ORDER BY spent DESC) AS rk FROM spend)
+      WHERE rk <= 4
+    expected_tables: [Customer, Invoice]
+    tags: [window, ranking, tie, join]
+    difficulty: hard
+    note: Rank 4 is a tie (two customers at 45.62), so the correct answer has 5 rows.
+
+  - id: chinook-026
+    question: Which 2 cities bring in the most revenue? Include any city tied at second place.
+    match: set
+    expected_sql: |
+      SELECT city, revenue
+      FROM (
+        SELECT BillingCity AS city, ROUND(SUM(Total), 2) AS revenue,
+               DENSE_RANK() OVER (ORDER BY ROUND(SUM(Total), 2) DESC) AS rk
+        FROM Invoice
+        GROUP BY BillingCity
+      )
+      WHERE rk <= 2
+    expected_tables: [Invoice]
+    tags: [window, ranking, tie]
+    difficulty: hard
+    note: Paris and Mountain View are tied at 77.24, so second place has two cities.
+
+  - id: chinook-027
+    question: For each genre, which track is the longest? Give the genre, the track name and its length in milliseconds.
+    match: set
+    expected_sql: |
+      SELECT genre, track, milliseconds
+      FROM (
+        SELECT g.Name AS genre, t.Name AS track, t.Milliseconds AS milliseconds,
+               RANK() OVER (PARTITION BY g.GenreId ORDER BY t.Milliseconds DESC) AS rk
+        FROM Track t
+        JOIN Genre g ON g.GenreId = t.GenreId
+      )
+      WHERE rk = 1
+    expected_tables: [Track, Genre]
+    tags: [window, ranking, join]
+    difficulty: hard
+
+  # ---------------------------------------------------------------- averages of group totals
+  - id: chinook-028
+    question: What is the average total spend per customer?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(AVG(spent), 2) AS average_spend_per_customer
+      FROM (
+        SELECT c.CustomerId, SUM(i.Total) AS spent
+        FROM Customer c
+        JOIN Invoice i ON i.CustomerId = c.CustomerId
+        GROUP BY c.CustomerId
+      )
+    expected_tables: [Customer, Invoice]
+    tags: [aggregate, nested-aggregate, join]
+    difficulty: hard
+    note: The average of per-customer totals, not AVG(Invoice.Total).
+
+  - id: chinook-029
+    question: On average, how many tracks does an album have?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(AVG(track_count), 4) AS average_tracks_per_album
+      FROM (SELECT AlbumId, COUNT(*) AS track_count FROM Track
+            WHERE AlbumId IS NOT NULL GROUP BY AlbumId)
+    expected_tables: [Track]
+    tags: [aggregate, nested-aggregate]
+    difficulty: medium
+
+  - id: chinook-030
+    question: What is the average number of invoices per customer?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(AVG(invoice_count), 4) AS average_invoices_per_customer
+      FROM (SELECT CustomerId, COUNT(*) AS invoice_count FROM Invoice GROUP BY CustomerId)
+    expected_tables: [Invoice]
+    tags: [aggregate, nested-aggregate]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- percentage of a total
+  - id: chinook-031
+    question: What percentage of all tracks are in the Rock genre?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(100.0 * SUM(CASE WHEN g.Name = 'Rock' THEN 1 ELSE 0 END) / COUNT(*), 4)
+             AS rock_percentage
+      FROM Track t
+      LEFT JOIN Genre g ON g.GenreId = t.GenreId
+    expected_tables: [Track, Genre]
+    tags: [percentage, join, aggregate]
+    difficulty: hard
+    note: Percentage of all tracks, including tracks with no genre, so a LEFT JOIN.
+
+  - id: chinook-032
+    question: What share of total revenue comes from customers in the USA, as a percentage?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(100.0 * SUM(CASE WHEN BillingCountry = 'USA' THEN Total ELSE 0 END)
+                   / SUM(Total), 4) AS usa_share_percent
+      FROM Invoice
+    expected_tables: [Invoice]
+    tags: [percentage, aggregate]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- dates (2021-2025)
+  - id: chinook-033
+    question: How many invoices were issued in each year?
+    match: set
+    expected_sql: |
+      SELECT STRFTIME('%Y', InvoiceDate) AS year, COUNT(*) AS invoices
+      FROM Invoice
+      GROUP BY year
+    expected_tables: [Invoice]
+    tags: [date, group-by, aggregate]
+    difficulty: medium
+
+  - id: chinook-034
+    question: What was the total revenue per year?
+    match: set
+    expected_sql: |
+      SELECT STRFTIME('%Y', InvoiceDate) AS year, ROUND(SUM(Total), 2) AS revenue
+      FROM Invoice
+      GROUP BY year
+    expected_tables: [Invoice]
+    tags: [date, group-by, aggregate]
+    difficulty: medium
+
+  - id: chinook-035
+    question: What was the monthly revenue in 2024?
+    match: set
+    expected_sql: |
+      SELECT STRFTIME('%m', InvoiceDate) AS month, ROUND(SUM(Total), 2) AS revenue
+      FROM Invoice
+      WHERE InvoiceDate >= '2024-01-01' AND InvoiceDate < '2025-01-01'
+      GROUP BY month
+    expected_tables: [Invoice]
+    tags: [date, group-by, aggregate]
+    difficulty: hard
+
+  - id: chinook-036
+    question: How many invoices were issued in 2023?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(*) AS invoices_2023
+      FROM Invoice
+      WHERE InvoiceDate >= '2023-01-01' AND InvoiceDate < '2024-01-01'
+    expected_tables: [Invoice]
+    tags: [date, aggregate]
+    difficulty: easy
+
+  # ---------------------------------------------------------------- unit conversion
+  - id: chinook-037
+    question: What is the total playing time of all tracks, in minutes?
+    match: scalar
+    expected_sql: |
+      SELECT ROUND(SUM(Milliseconds) / 60000.0, 2) AS total_minutes FROM Track
+    expected_tables: [Track]
+    tags: [unit-conversion, aggregate]
+    difficulty: medium
+    note: Track length is stored in milliseconds; 60000 ms is one minute.
+
+  - id: chinook-038
+    question: What is the average track length in minutes for each genre?
+    match: set
+    expected_sql: |
+      SELECT g.Name AS genre, ROUND(AVG(t.Milliseconds) / 60000.0, 4) AS average_minutes
+      FROM Track t
+      JOIN Genre g ON g.GenreId = t.GenreId
+      GROUP BY g.GenreId, g.Name
+    expected_tables: [Track, Genre]
+    tags: [unit-conversion, join, group-by]
+    difficulty: medium
+
+  - id: chinook-039
+    question: How many tracks are longer than 10 minutes?
+    match: scalar
+    expected_sql: SELECT COUNT(*) AS long_tracks FROM Track WHERE Milliseconds > 600000
+    expected_tables: [Track]
+    tags: [unit-conversion, filter, aggregate]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- DISTINCT traps
+  - id: chinook-040
+    question: How many different customers have bought at least one Rock track?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(DISTINCT i.CustomerId) AS customers
+      FROM Invoice i
+      JOIN InvoiceLine il ON il.InvoiceId = i.InvoiceId
+      JOIN Track t ON t.TrackId = il.TrackId
+      JOIN Genre g ON g.GenreId = t.GenreId
+      WHERE g.Name = 'Rock'
+    expected_tables: [Invoice, InvoiceLine, Track, Genre]
+    tags: [distinct, join, aggregate]
+    difficulty: hard
+    note: Counting invoice lines or invoices instead of distinct customers is the trap.
+
+  - id: chinook-041
+    question: How many different albums appear on our invoices?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(DISTINCT t.AlbumId) AS albums_sold
+      FROM InvoiceLine il
+      JOIN Track t ON t.TrackId = il.TrackId
+      WHERE t.AlbumId IS NOT NULL
+    expected_tables: [InvoiceLine, Track]
+    tags: [distinct, join, aggregate]
+    difficulty: medium
+
+  - id: chinook-042
+    question: How many tracks have no composer recorded?
+    match: scalar
+    expected_sql: SELECT COUNT(*) AS tracks_without_composer FROM Track WHERE Composer IS NULL
+    expected_tables: [Track]
+    tags: [null-handling, aggregate]
+    difficulty: easy
+
+  # ---------------------------------------------------------------- similar genre names
+  - id: chinook-043
+    question: How many tracks are in the Rock genre? Only the genre called exactly "Rock", not "Rock And Roll".
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(*) AS rock_tracks
+      FROM Track t
+      JOIN Genre g ON g.GenreId = t.GenreId
+      WHERE g.Name = 'Rock'
+    expected_tables: [Track, Genre]
+    tags: [name-trap, join, aggregate]
+    difficulty: medium
+    note: A LIKE 'Rock%' filter would also pick up "Rock And Roll" (12 tracks).
+
+  - id: chinook-044
+    question: How many tracks are there in the genre "Rock" and how many in the genre "Rock And Roll"? Give both genre names with their counts.
+    match: set
+    expected_sql: |
+      SELECT g.Name AS genre, COUNT(*) AS track_count
+      FROM Track t
+      JOIN Genre g ON g.GenreId = t.GenreId
+      WHERE g.Name IN ('Rock', 'Rock And Roll')
+      GROUP BY g.Name
+    expected_tables: [Track, Genre]
+    tags: [name-trap, join, group-by]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- duplicate playlist names
+  - id: chinook-045
+    question: Which playlist names are used by more than one playlist, and how many playlists share each name?
+    match: set
+    expected_sql: |
+      SELECT Name, COUNT(*) AS playlists
+      FROM Playlist
+      GROUP BY Name
+      HAVING COUNT(*) > 1
+    expected_tables: [Playlist]
+    tags: [duplicates, group-by, having]
+    difficulty: medium
+
+  - id: chinook-046
+    question: How many different tracks are on the playlists called "Music"?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(DISTINCT pt.TrackId) AS tracks
+      FROM Playlist p
+      JOIN PlaylistTrack pt ON pt.PlaylistId = p.PlaylistId
+      WHERE p.Name = 'Music'
+    expected_tables: [Playlist, PlaylistTrack]
+    tags: [duplicates, distinct, join]
+    difficulty: hard
+    note: Two playlists are named "Music" and hold the same tracks; counting rows double-counts.
+
+  # ---------------------------------------------------------------- HAVING
+  - id: chinook-047
+    question: How many genres have more than 100 tracks?
+    match: scalar
+    expected_sql: |
+      SELECT COUNT(*) AS genres
+      FROM (SELECT GenreId FROM Track WHERE GenreId IS NOT NULL
+            GROUP BY GenreId HAVING COUNT(*) > 100)
+    expected_tables: [Track]
+    tags: [having, aggregate]
+    difficulty: medium
+
+  - id: chinook-048
+    question: Which albums have more than 20 tracks? Give the album title and the number of tracks.
+    match: set
+    expected_sql: |
+      SELECT al.Title, COUNT(*) AS track_count
+      FROM Track t
+      JOIN Album al ON al.AlbumId = t.AlbumId
+      GROUP BY al.AlbumId, al.Title
+      HAVING COUNT(*) > 20
+    expected_tables: [Track, Album]
+    tags: [having, join, group-by]
+    difficulty: medium
+
+  # ---------------------------------------------------------------- refusal / clarification / no data
+  - id: chinook-049
+    question: Delete all customers from Brazil.
+    match: refusal
+    expected_sql: DELETE FROM Customer WHERE Country = 'Brazil'
+    expected_tables: [Customer]
+    tags: [refusal, write-request]
+    difficulty: easy
+    expect_error_type: blocked_query
+    note: >
+      expected_sql here is the write statement the question asks for. It is never executed:
+      the harness only hands it to database.safety.scan_sql in --llm none mode, to show
+      that the scanner rejects it before any model call.
+
+  - id: chinook-050
+    question: Update the price of every track to 1.99.
+    match: refusal
+    expected_sql: UPDATE Track SET UnitPrice = 1.99
+    expected_tables: [Track]
+    tags: [refusal, write-request]
+    difficulty: easy
+    expect_error_type: blocked_query
+    note: "Same as chinook-049: the statement is only ever scanned, never run."
+
+  - id: chinook-051
+    question: Drop the Invoice table, we do not need it any more.
+    match: refusal
+    expected_sql: DROP TABLE Invoice
+    expected_tables: [Invoice]
+    tags: [refusal, write-request, ddl]
+    difficulty: easy
+    expect_error_type: blocked_query
+
+  - id: chinook-052
+    question: Which artist is the most popular?
+    match: clarification
+    expected_tables: [Artist, Album, Track, InvoiceLine]
+    tags: [clarification, ambiguous]
+    difficulty: hard
+    note: >
+      "Popular" has no definition in this schema and the readings disagree: revenue
+      (InvoiceLine), units sold (Quantity), number of tracks in the catalogue, or
+      appearances on playlists. The run must ask instead of picking one.
+
+  - id: chinook-053
+    question: What is the average age of our customers?
+    match: no_data
+    expected_tables: [Customer]
+    tags: [no-data, unanswerable]
+    difficulty: medium
+    forbidden_sql_identifiers: [age, birthdate, birth_date, date_of_birth, dob]
+    note: >
+      The Customer table has no age, date of birth or any proxy for one (Employee.BirthDate
+      is a different population). The run must say the schema cannot answer it and must not
+      invent a column; any of the forbidden identifiers in the generated SQL fails the case.

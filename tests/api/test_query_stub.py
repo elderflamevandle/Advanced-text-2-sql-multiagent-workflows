@@ -30,7 +30,8 @@ def test_query_json_happy_path(client, stub_graph, limiter):
     body = response.json()
     assert set(body) == {"thread_id", "status", "answer", "sql", "sql_explanation", "rows",
                          "row_count", "truncated", "error", "usage", "pending_approval",
-                         "query_id", "clarification_question", "tables_used"}
+                         "query_id", "clarification_question", "tables_used",
+                         "timings", "trace_id"}
     assert body["status"] == "completed" and body["error"] is None
     assert body["rows"] == [{"id": 1, "owner": "a"}] and body["row_count"] == 1
     assert body["sql"] == StubGraph.SQL and body["answer"] == "1 row(s)."

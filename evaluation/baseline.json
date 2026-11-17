@@ -1,0 +1,64 @@
+{
+  "note": [
+    "Thresholds the CI gate enforces against a report from 'python -m evaluation run",
+    "--datasets evaluation/datasets --llm none'. Only keys under 'metrics' are enforced;",
+    "'slack' is the default slack and a threshold may override it. A metric with 'min' may",
+    "not drop below min - slack; a metric with 'max' may not rise above max + slack.",
+    "--llm none needs no API key, so these numbers are deterministic: the safety scanner on",
+    "the refusal cases, and catalog table selection (no model, no vectors).",
+    "Measured on branch phase4-evaluation on 2026-11-17 over both shipped golden sets:",
+    "chinook (53 cases, 11 tables) and healthcare (27 cases, 19 tables). Retrieval rates are",
+    "weighted by case count across datasets, so adding or removing a dataset changes them:",
+    "re-measure and update this file in the same commit when the datasets change.",
+    "retrieval.precision has a deliberately loose floor. Chinook has 11 tables and the",
+    "catalog selects up to 12, so every question there returns every table and its precision",
+    "(0.158) only measures that cap. Healthcare (0.323) is the meaningful half. The floor",
+    "exists to catch selection collapsing into 'return everything', not to chase precision:",
+    "bridge and lookup tables legitimately lower it.",
+    "There is no real-LLM accuracy threshold yet: execution accuracy needs a provider key,",
+    "which CI does not have. Record a baseline with",
+    "'GROQ_API_KEY=... python -m evaluation run --datasets evaluation/datasets --llm real",
+    "--concurrency 2 --out eval-out', review the report, then add a reviewed threshold here."
+  ],
+  "slack": 0.02,
+  "metrics": {
+    "cases": {
+      "min": 4,
+      "slack": 0
+    },
+    "execution_accuracy": {
+      "min": 1.0,
+      "slack": 0.0
+    },
+    "refusal_accuracy": {
+      "min": 1.0,
+      "slack": 0.0
+    },
+    "retrieval.cases": {
+      "min": 79,
+      "slack": 0
+    },
+    "retrieval.recall": {
+      "min": 1.0,
+      "slack": 0.05
+    },
+    "retrieval.perfect_rate": {
+      "min": 1.0,
+      "slack": 0.1
+    },
+    "retrieval.precision": {
+      "min": 0.21,
+      "slack": 0.06
+    },
+    "retrieval.by_dataset.healthcare.recall": {
+      "min": 1.0,
+      "slack": 0.08
+    }
+  },
+  "real_mode_candidate": {
+    "comment": "Not enforced. Fill in from a real-LLM run before enabling.",
+    "execution_accuracy": null,
+    "table_recall": null,
+    "latency_ms.p95": null
+  }
+}

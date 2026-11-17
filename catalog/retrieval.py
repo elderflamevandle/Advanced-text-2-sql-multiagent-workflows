@@ -2,8 +2,10 @@
 
 Ranking is lexical (fielded BM25 over table and column documents) and, when the catalog was
 embedded with the embedder in use, fused with cosine similarity by reciprocal rank fusion.
-Literal values mentioned in the question are matched against the stored enum values. The
-relationship graph then adds the tables needed to join the matches and to label their ids.
+Literal values mentioned in the question are matched against the stored enum values, and the
+question's words are expanded with ``catalog.glossary`` so that wording the schema does not
+use ("reimbursements", "wards") still reaches the right tables. The relationship graph then
+adds the tables needed to join the matches and to label their ids.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from catalog.glossary import builtin_glossary, glossary_for
 from catalog.graph import RelationshipGraph, singular
 from catalog.models import Catalog, SchemaContext
 from catalog.render import render_context, to_legacy_schema
@@ -24,6 +27,7 @@ SMALL_CATALOG = 12         # at most this many tables: send them all
 FLOOR = 3                  # matched tables kept regardless of the score gap
 MAX_LOOKUPS = 4
 MAX_VALUE_HINTS = 10
+MAX_CONNECTORS = 3         # tables added to join two matches that share a neighbour
 RRF_K = 60
 
 _W_NAME, _W_DESC, _W_COLS, _W_COLDESC = 4.0, 2.0, 1.5, 0.5
@@ -39,25 +43,6 @@ this these those than as at most least more less top number count tell display w
 when whose i we us my our you your please can could would there any not no between over under
 last first id into out about than then them they he she his her if so also only just
 """.split())
-
-_SYNONYM_GROUPS = (
-    ("customer", "client", "buyer", "shopper"),
-    ("order", "purchase"),
-    ("revenue", "sales", "income", "turnover", "amount"),
-    ("employee", "staff", "worker"),
-    ("doctor", "physician", "provider", "clinician"),
-    ("supplier", "vendor"),
-    ("price", "cost"),
-    ("address", "location"),
-    ("medication", "drug", "medicine"),
-    ("appointment", "visit", "encounter"),
-    ("invoice", "bill"),
-    ("salary", "wage", "payroll", "pay"),
-    ("shipment", "shipping", "delivery"),
-    ("product", "item"),
-    ("refund", "return"),
-)
-
 
 def stem(token: str) -> str:
     """Light stemmer: plural, -ed, doubled consonant, trailing e.
@@ -83,13 +68,6 @@ def tokenize(text: str | None) -> list[str]:
             continue
         out.append(stem(low))
     return out
-
-
-_SYNONYMS: dict[str, tuple[str, ...]] = {}
-for _group in _SYNONYM_GROUPS:
-    _stems = tuple(dict.fromkeys(stem(w) for w in _group))
-    for _s in _stems:
-        _SYNONYMS[_s] = tuple(x for x in _stems if x != _s)
 
 
 # ---------------------------------------------------------------------- index
@@ -225,15 +203,17 @@ def get_index(catalog: Catalog) -> _Index:
 
 
 # ---------------------------------------------------------------------- scoring
-def _query_terms(question: str, index: _Index) -> dict[str, float]:
+def _query_terms(question: str, index: _Index, glossary=None) -> dict[str, float]:
     tokens = tokenize(question)
     terms: dict[str, float] = {t: 1.0 for t in tokens}
     for a, b in zip(tokens, tokens[1:]):
         joined = a + b                       # "order items" also finds a table named orderitems
         if joined in index.vocabulary:
             terms.setdefault(joined, 1.0)
+    if glossary is None:
+        glossary = builtin_glossary(stem)
     for token in tokens:
-        for other in _SYNONYMS.get(token, ()):
+        for other in glossary.expand(token):
             terms.setdefault(other, _SYNONYM_WEIGHT)
     return terms
 
@@ -378,6 +358,30 @@ def _cut(ranked: list[tuple[str, float]], *, floor: int, limit: int, relative: f
     return kept
 
 
+def _connectors(index: _Index, matched: list[str], exclude: set[str]) -> list[str]:
+    """Tables that join two matched tables which have no direct relationship.
+
+    Two matched tables with no foreign key between them are usually joined through a table
+    the question never names (procedures and departments through encounters). When several
+    such tables exist the join is genuinely ambiguous, so the best connected ones are offered
+    rather than one guess. Ordered by how many matched pairs they join, then by degree, then
+    by name, so the result does not depend on dict ordering.
+    """
+    if len(matched) < 2:
+        return []
+    neighbours = {name: set(index.graph.neighbours(name)) for name in matched}
+    pairs: dict[str, int] = {}
+    for i, a in enumerate(matched):
+        for b in matched[i + 1:]:
+            if b in neighbours[a]:
+                continue                     # already joinable
+            for shared in sorted(neighbours[a] & neighbours[b]):
+                if shared in exclude or shared in neighbours:
+                    continue
+                pairs[shared] = pairs.get(shared, 0) + 1
+    return sorted(pairs, key=lambda n: (-pairs[n], -index.degree.get(n, 0), n))[:MAX_CONNECTORS]
+
+
 def _resolve(catalog: Catalog, names) -> list[str]:
     lower = None
     out: list[str] = []
@@ -410,7 +414,8 @@ def select_context(catalog: Catalog, question: str, *, embedder=None, llm_filter
     limit = min(limit, cap)
     relative, drop = (0.15, 0.3) if (widen or llm_filter is not None) else (0.3, 0.5)
 
-    lexical = _lexical(index, _query_terms(question, index))
+    glossary = glossary_for(getattr(catalog, "connection_id", None))
+    lexical = _lexical(index, _query_terms(question, index, glossary))
     value_matches = _value_matches(question, index)
     if value_matches:
         top = float(lexical.max()) if len(lexical) else 0.0
@@ -472,6 +477,12 @@ def select_context(catalog: Catalog, question: str, *, embedder=None, llm_filter
     def by_score(names) -> list[str]:
         return sorted(names, key=lambda n: (-scores.get(n, 0.0), n))
 
+    selected = by_score(reasons)
+    anchors = [n for n in selected if reasons[n] in ("matched", "required")]
+    for name in _connectors(index, anchors, set(reasons)):
+        if len(reasons) >= cap:
+            break
+        reasons[name] = "bridge"
     selected = by_score(reasons)
     for name in index.graph.bridge(selected):
         if len(reasons) >= cap:

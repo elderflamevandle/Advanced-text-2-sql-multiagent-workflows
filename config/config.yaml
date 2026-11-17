@@ -13,6 +13,21 @@ llm:
   ollama_model: qwen3:8b
   ollama_base_url: http://localhost:11434
   request_timeout: 60
+  # Token prices in USD per 1,000 tokens. Sources: groq.com/pricing and
+  # openai.com/api/pricing (March 2026). A model that is NOT listed here has an unknown
+  # price: its estimated_cost_usd is null and every consumer shows "unknown", never $0.00.
+  pricing:
+    llama-3.3-70b-versatile: {input_per_1k: 0.00059, output_per_1k: 0.00079}
+    llama-3.1-8b-instant: {input_per_1k: 0.00005, output_per_1k: 0.00008}
+    gpt-4o-mini: {input_per_1k: 0.00015, output_per_1k: 0.00060}
+    gpt-4o: {input_per_1k: 0.00250, output_per_1k: 0.01000}
+    # Local Ollama model: the provider charges nothing.
+    "qwen3:8b": {input_per_1k: 0.0, output_per_1k: 0.0}
+    # NOTE: openai/gpt-oss-120b (llm.groq_model above) is deliberately absent - its price
+    # is not in this table and must not be guessed. Take the current per-1M-token input
+    # and output prices from https://groq.com/pricing, divide each by 1000 and add:
+    #   "openai/gpt-oss-120b": {input_per_1k: <in>, output_per_1k: <out>}
+    # Until then its cost is reported as unknown everywhere.
 
 retry:
   max_attempts: 3

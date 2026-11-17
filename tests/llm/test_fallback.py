@@ -569,14 +569,18 @@ def test_usage_recorded_on_state_given_to_constructor():
 
 
 def test_model_name_is_a_real_string_not_a_mock():
-    """A client object without a string model name is recorded as 'unknown', cost 0."""
+    """A client without a string model name is recorded as 'unknown' with an unknown cost.
+
+    The call cannot be attributed to a priced model, so its cost is None (reported as
+    "unknown" everywhere) rather than 0.0, which would read as free.
+    """
     async def _run():
         mock_groq = MagicMock()  # .model_name is an auto-created MagicMock, not a str
         mock_groq.ainvoke = AsyncMock(return_value=_mock_response())
         client, tracker = _make_client(mock_groq, None, None)
         await client.ainvoke(["test"])
         assert tracker.entries[0]["model"] == "unknown"
-        assert tracker.entries[0]["estimated_cost_usd"] == 0.0
+        assert tracker.entries[0]["estimated_cost_usd"] is None
 
     asyncio.run(_run())
 

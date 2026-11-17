@@ -202,15 +202,32 @@ async def _astream_graph(initial_state: dict, config: dict, labels: list,
     like user_query and db_type that node output dicts never contain).
     """
     from graph.builder import compiled_graph as graph
+    from observability import tracing
     # Entered here, not by the caller: this coroutine runs in its own thread, and
-    # contextvars set on the script thread would not be visible in it.
+    # contextvars set on the script thread would not be visible in it. The query span is
+    # entered here for the same reason.
+    trace_id = None
     with credentials if credentials is not None else contextlib.nullcontext():
-        async for chunk in graph.astream(initial_state, config=config, stream_mode="updates"):
-            for node_name in chunk:
-                labels.append(NODE_LABELS.get(node_name, f"Running {node_name}..."))
+        with tracing.span("query",
+                          tenant_id=initial_state.get("tenant_id"),
+                          connection_id=initial_state.get("connection_id"),
+                          db_type=initial_state.get("db_type"),
+                          client="streamlit",
+                          **tracing.content_attributes(
+                              "question", initial_state.get("user_query"))):
+            trace_id = tracing.current_trace_id()
+            async for chunk in graph.astream(initial_state, config=config,
+                                             stream_mode="updates"):
+                for node_name in chunk:
+                    labels.append(NODE_LABELS.get(node_name, f"Running {node_name}..."))
     # Fetch full checkpoint state — captures every field, not just node output diffs
     snapshot = await graph.aget_state(config)
-    return dict(snapshot.values) if snapshot else {}
+    final_state = dict(snapshot.values) if snapshot else {}
+    if trace_id:
+        # Not part of AgentState: added to the copy handed to the renderer so the answer
+        # can link to its trace. Never checkpointed.
+        final_state["trace_id"] = trace_id
+    return final_state
 
 
 def _run_graph_streaming(initial_state: dict, config: dict, status_container) -> dict:
@@ -384,6 +401,10 @@ def _render_assistant_extras(state: dict, msg_key: str = ""):
         except ImportError:
             pass  # charts.py not yet created in Wave 2
 
+    _render_tables_used(state)
+    _render_trace_link(state)
+    render_feedback(state, msg_key=msg_key)
+
     # Debug panel — delegated to debug_panel.py (Plan 04)
     try:
         from components.debug_panel import render_debug_panel
@@ -398,7 +419,129 @@ def _render_assistant_extras(state: dict, msg_key: str = ""):
 
 
 def _update_session_cost(usage_metadata: list):
-    """Accumulate token/cost totals into session_state for the sidebar ticker."""
+    """Accumulate token/cost totals into session_state for the sidebar ticker.
+
+    ``estimated_cost_usd`` is None when the model has no price in config.yaml's
+    ``llm.pricing``. Such a call is not counted as free: the running total stays a lower
+    bound and ``session_cost_unknown`` tells the sidebar to say so.
+    """
     for entry in usage_metadata:
         st.session_state.session_tokens += entry.get("total_tokens", 0)
-        st.session_state.session_cost += entry.get("estimated_cost_usd", 0.0)
+        cost = entry.get("estimated_cost_usd")
+        if cost is None:
+            st.session_state.session_cost_unknown = True
+        else:
+            st.session_state.session_cost += cost
+
+# ---------------------------------------------------------------------------
+# Tables used, trace link and feedback buttons
+# ---------------------------------------------------------------------------
+
+def _render_tables_used(state: dict):
+    """Caption listing the tables the run selected (nothing when none were)."""
+    tables = [str(table) for table in (state.get("relevant_tables") or [])]
+    if tables:
+        st.caption("Tables used: " + ", ".join(tables))
+
+
+def _demo_mode() -> bool:
+    """True when the app runs as a shared demo (streamlit_app/demo.py)."""
+    try:
+        from demo import is_demo_mode
+        return bool(is_demo_mode())
+    except Exception:  # noqa: BLE001 - no demo module: fail closed, hide internal links
+        return True
+
+
+def _render_trace_link(state: dict):
+    """Link to this run's Langfuse trace, when tracing is on and this is not a demo."""
+    trace_id = state.get("trace_id")
+    if not trace_id or _demo_mode():
+        return
+    from observability import tracing
+    if not tracing.is_enabled():
+        return
+    url = tracing.trace_url(trace_id)
+    if url:
+        st.caption(f"[View trace in Langfuse]({url})")
+
+
+def _feedback_given() -> dict:
+    """``{query_id: rating}`` for the answers this session has already voted on."""
+    given = st.session_state.get("feedback_given")
+    return given if isinstance(given, dict) else {}
+
+
+def _record_feedback(query_id: str, rating: str, comment=None, corrected_sql=None) -> bool:
+    """Send one vote to the query memory service. Returns True when it was stored.
+
+    Every failure is reported in the page and swallowed: feedback never breaks the answer.
+    """
+    try:
+        from agents.services import memory_service
+        service = memory_service()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("feedback: memory service unavailable: %s", exc)
+        service = None
+    if service is None:
+        st.warning("Feedback is unavailable: query memory is not configured.")
+        return False
+    try:
+        service.record_feedback(st.session_state.get("tenant_id"), query_id, rating=rating,
+                                comment=comment or None, corrected_sql=corrected_sql or None)
+    except ValueError as exc:
+        # Bad rating, or corrected SQL the safety scanner refuses. Nothing was stored.
+        st.error(f"That correction was rejected as unsafe and was not saved: {exc}")
+        return False
+    except LookupError:
+        st.error("This answer is no longer in the query log, so feedback cannot be "
+                 "attached to it.")
+        return False
+    except Exception as exc:  # noqa: BLE001 - a broken store must not break the page
+        logger.warning("feedback: record_feedback failed: %s", exc)
+        st.error("Could not save your feedback. Please try again later.")
+        return False
+    given = dict(_feedback_given())
+    given[query_id] = rating
+    st.session_state["feedback_given"] = given
+    return True
+
+
+def render_feedback(state: dict, msg_key: str = ""):
+    """Thumbs up/down under one assistant answer.
+
+    Nothing is rendered without a ``query_id`` (the id of the run in the query log): there
+    would be nothing to attach the vote to. One vote per answer; afterwards the vote is
+    shown instead of the buttons. Widget keys carry ``msg_key`` so that two answers in the
+    same rerun never collide (see _render_assistant_extras).
+    """
+    query_id = state.get("query_id")
+    if not query_id:
+        return
+
+    given = _feedback_given()
+    if query_id in given:
+        st.caption("Thanks \u2014 feedback recorded "
+                   f"({'helpful' if given[query_id] == 'up' else 'not helpful'}).")
+        return
+
+    open_key = f"fb_open_{msg_key}"
+    up_col, down_col, _ = st.columns([1, 1, 8])
+    if up_col.button("Helpful", key=f"fb_up_{msg_key}", help="This answer was correct"):
+        if _record_feedback(query_id, "up"):
+            st.success("Thanks \u2014 feedback recorded.")
+            return
+    if down_col.button("Not helpful", key=f"fb_down_{msg_key}", help="Something was wrong"):
+        st.session_state[open_key] = True
+
+    if not st.session_state.get(open_key):
+        return
+    comment = st.text_area("What was wrong? (optional)", key=f"fb_comment_{msg_key}",
+                           height=80)
+    corrected_sql = st.text_area("Corrected SQL (optional)", key=f"fb_sql_{msg_key}",
+                                 value=state.get("generated_sql") or "", height=120)
+    if st.button("Send feedback", key=f"fb_send_{msg_key}"):
+        if _record_feedback(query_id, "down", comment=comment,
+                            corrected_sql=corrected_sql):
+            st.session_state[open_key] = False
+            st.success("Thanks \u2014 feedback recorded.")
