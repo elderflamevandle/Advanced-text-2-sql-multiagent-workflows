@@ -89,7 +89,8 @@ def test_connection_retry(mocker):
             raise ConnectionError("transient failure")
         return mocker.MagicMock()
 
-    with mocker.patch("database.connectors.duckdb_connector.DuckDBConnector.connect", side_effect=flaky_connect):
+    with mocker.patch("database.connectors.duckdb_connector.DuckDBConnector.connect",
+                      side_effect=flaky_connect):
         manager = DatabaseManager(db_type="duckdb", db_path=":memory:")
         manager.test_connection()
     assert call_count["n"] == 3, "Expected exactly 3 connection attempts"
@@ -100,8 +101,10 @@ def test_postgresql_mock(mock_pg_conn, mocker):
     if DatabaseManager is None:
         pytest.xfail("DatabaseManager not implemented")
     mock_pg_conn.cursor.return_value.fetchall.return_value = [("users",), ("orders",)]
-    mocker.patch("database.connectors.postgresql_connector.PostgreSQLConnector.connect", return_value=mock_pg_conn)
-    manager = DatabaseManager(db_type="postgresql", host="localhost", database="test", user="u", password="p")
+    mocker.patch("database.connectors.postgresql_connector.PostgreSQLConnector.connect",
+                 return_value=mock_pg_conn)
+    manager = DatabaseManager(db_type="postgresql", host="localhost", database="test",
+                              user="u", password="p")
     schema = manager.get_schema()
     assert isinstance(schema, dict)
 
@@ -110,7 +113,9 @@ def test_mysql_mock(mock_mysql_conn, mocker):
     """MySQL connector returns expected schema shape (no live DB needed)."""
     if DatabaseManager is None:
         pytest.xfail("DatabaseManager not implemented")
-    mocker.patch("database.connectors.mysql_connector.MySQLConnector.connect", return_value=mock_mysql_conn)
-    manager = DatabaseManager(db_type="mysql", host="localhost", database="test", user="u", password="p")
+    mocker.patch("database.connectors.mysql_connector.MySQLConnector.connect",
+                 return_value=mock_mysql_conn)
+    manager = DatabaseManager(db_type="mysql", host="localhost", database="test",
+                              user="u", password="p")
     schema = manager.get_schema()
     assert isinstance(schema, dict)

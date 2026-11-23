@@ -1,5 +1,4 @@
 """Query and approval endpoints against the real graph (fake LLM, fake registry)."""
-import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -163,10 +162,15 @@ def test_edit_runs_the_edited_sql_through_the_executor(pipeline):
     "SELECT 1; DROP TABLE items",
 ])
 def test_edited_sql_still_passes_the_safety_scanner(pipeline, edited):
+    """The scanner still blocks it; since Phase 5 a blocked statement is reported as a
+    refusal (status "refused" + refusal_reason) rather than a generic failure, and the
+    error type is still there (docs/phase5-contracts.md, failure group 6)."""
     client, headers, connection_id, registry, _, _ = pipeline
     paused = _ask(client, headers, connection_id, require_approval=True)
     done = _decide(client, headers, paused["thread_id"], decision="edit", sql=edited)
-    assert done["status"] == "failed" and done["error"]["type"] == "blocked_query"
+    assert done["status"] == "refused" and done["error"]["type"] == "blocked_query"
+    assert "only reads data" in (done["answer"] or "")
+    assert done["refusal_reason"]
     assert done["rows"] is None and registry.executed == []
 
 

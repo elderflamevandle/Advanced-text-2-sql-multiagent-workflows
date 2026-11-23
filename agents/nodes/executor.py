@@ -23,6 +23,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_ROWS = 1000
 
+# Q3 adds ``sql_repairs`` to AgentState and to the API response. Until it is there,
+# writing the key would be an unknown state key, so the repairs ride in
+# execution_metadata["sql_repairs"] instead (they are written there either way).
+_STATE_HAS_SQL_REPAIRS = "sql_repairs" in getattr(AgentState, "__annotations__", {})
+
 # Shared worker pool for blocking database calls, so the event loop stays free.
 # Kept below the PostgreSQL pool size (10) so workers can always get a connection.
 _QUERY_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="sql-exec")
@@ -158,6 +163,48 @@ def _inject_limit(sql: str, max_rows: int = DEFAULT_MAX_ROWS, dialect: str | Non
     except Exception:  # noqa: BLE001
         logger.debug("executor: could not rewrite LIMIT via sqlglot", exc_info=True)
     return _wrap_with_limit(sql, max_rows)
+
+
+# ---------------------------------------------------------------------------
+# Verification and repair (verify/) — cheap: no database round trip, no LLM call
+# ---------------------------------------------------------------------------
+
+def _catalog_for(state: AgentState):
+    """The tenant's catalog, or None. Never raises, never builds anything."""
+    connection_id = state.get("connection_id")
+    if not connection_id:
+        return None
+    try:
+        from agents.services import catalog_service  # noqa: PLC0415
+
+        service = catalog_service()
+        if service is None:
+            return None
+        getter = getattr(service, "catalog", None) or getattr(service, "_catalog", None)
+        if getter is None:
+            return None
+        return getter(state.get("tenant_id"), connection_id)
+    except Exception:  # noqa: BLE001 - a broken catalog must never break a query
+        logger.debug("executor_node: no catalog available for verification", exc_info=True)
+        return None
+
+
+def _verify(sql: str, state: AgentState, db_type: str):
+    """Run verify.verify_sql; on any failure fall back to the SQL as generated."""
+    from verify import VerifyResult, verify_sql  # noqa: PLC0415
+
+    try:
+        return verify_sql(
+            sql,
+            catalog=_catalog_for(state),
+            schema=state.get("schema"),
+            db_type=db_type,
+            question=state.get("resolved_query") or state.get("user_query") or "",
+        )
+    except Exception:  # noqa: BLE001 - verification is advisory, never fatal
+        logger.warning("executor_node: SQL verification failed; running the original SQL",
+                       exc_info=True)
+        return VerifyResult(sql=sql)
 
 
 def _scan(sql: str, db_type: str) -> dict:
@@ -311,7 +358,41 @@ async def executor_node(state: AgentState) -> dict:
         }
 
     # ------------------------------------------------------------------
-    # 2. Safety scan
+    # 2. Verify and repair the SQL before anything else looks at it
+    # ------------------------------------------------------------------
+    verified = _verify(sql, state, db_type)
+    sql = verified.sql                      # the statement that will actually be scanned
+    repairs = verified.repairs_as_dicts()
+    problems = list(verified.problems)
+    empty_note = verified.empty_result_note()
+    if repairs:
+        logger.info("executor_node: applied %d SQL repair(s): %s", len(repairs),
+                    ", ".join(f"{r['kind']}: {r['before']} -> {r['after']}" for r in repairs))
+    if problems:
+        logger.info("executor_node: SQL verification problems: %s", "; ".join(problems))
+
+    def _meta(extra: dict | None = None) -> dict | None:
+        """Verification findings for execution_metadata; None when there are none."""
+        out = dict(extra or {})
+        if repairs:
+            out["sql_repairs"] = repairs
+        if problems:
+            out["sql_problems"] = problems
+        return out or None
+
+    def _with_repairs(payload: dict) -> dict:
+        """Write the state's ``sql_repairs`` field when it exists.
+
+        Always written (empty list included) so a retry cannot leave the repairs of an
+        earlier attempt standing in the response.
+        """
+        if _STATE_HAS_SQL_REPAIRS:
+            payload["sql_repairs"] = repairs
+        return payload
+
+    # ------------------------------------------------------------------
+    # 3. Safety scan. It runs again below on the final statement, so the
+    #    scanner always sees exactly the SQL that is sent to the database.
     # ------------------------------------------------------------------
     from database.safety import audit_blocked_query  # noqa: PLC0415
 
@@ -322,7 +403,7 @@ async def executor_node(state: AgentState) -> dict:
         logger.warning(
             "executor_node: blocked SQL statement type=%s", scan_result["statement_type"]
         )
-        return {
+        return _with_repairs({
             "db_results": None,
             "error_log": _build_error(
                 error_type="blocked_query",
@@ -335,18 +416,43 @@ async def executor_node(state: AgentState) -> dict:
                 failed_sql=sql,
                 hint="Rephrase as a SELECT query.",
             ),
-            "execution_metadata": None,
-        }
+            "execution_metadata": _meta(),
+        })
 
     # ------------------------------------------------------------------
-    # 3. Row limit. One row more than max_rows is requested so that a
+    # 4. Row limit. One row more than max_rows is requested so that a
     #    truncated result can be told apart from one that fits exactly.
     # ------------------------------------------------------------------
     max_rows = _get_max_rows()
     sql_to_run = _inject_limit(sql, max_rows + 1, db_type)
 
+    # The scanner must see the statement that is really sent to the database:
+    # a repair or the row limit must not be able to smuggle anything past it.
+    final_scan = _scan(sql_to_run, db_type)
+    if not final_scan["safe"]:
+        reason = final_scan.get("reason") or "Blocked statement type"
+        audit_blocked_query(sql=sql_to_run, reason=reason,
+                            user_query=state.get("user_query", ""))
+        logger.warning("executor_node: blocked final SQL type=%s",
+                       final_scan["statement_type"])
+        return _with_repairs({
+            "db_results": None,
+            "error_log": _build_error(
+                error_type="blocked_query",
+                message=(
+                    f"{db_type.upper()} error: SQL statement type "
+                    f"{final_scan['statement_type']} is not allowed. "
+                    "Only SELECT and WITH (CTE) statements may be executed."
+                ),
+                dialect=db_type,
+                failed_sql=sql_to_run,
+                hint="Rephrase as a SELECT query.",
+            ),
+            "execution_metadata": _meta(),
+        })
+
     # ------------------------------------------------------------------
-    # 4. Timed execution off the event loop
+    # 5. Timed execution off the event loop
     # ------------------------------------------------------------------
     timeout_seconds = _get_timeout()
     start_mono = time.monotonic()
@@ -357,7 +463,7 @@ async def executor_node(state: AgentState) -> dict:
             timeout_seconds,
             sql_to_run[:200],
         )
-        return {
+        return _with_repairs({
             "db_results": None,
             "error_log": _build_error(
                 error_type="timeout",
@@ -368,8 +474,8 @@ async def executor_node(state: AgentState) -> dict:
                 failed_sql=sql_to_run,
                 hint="Try adding LIMIT or simplifying the query.",
             ),
-            "execution_metadata": None,
-        }
+            "execution_metadata": _meta(),
+        })
 
     # DatabaseManager.execute_query cancels the statement in the database when
     # `timeout` elapses; wait_for makes the node return even if a driver
@@ -395,7 +501,7 @@ async def executor_node(state: AgentState) -> dict:
             exc,
             sql_to_run[:200],
         )
-        return {
+        return _with_repairs({
             "db_results": None,
             "error_log": _build_error(
                 error_type=error_type,
@@ -404,11 +510,11 @@ async def executor_node(state: AgentState) -> dict:
                 failed_sql=sql_to_run,
                 hint=hint,
             ),
-            "execution_metadata": None,
-        }
+            "execution_metadata": _meta(),
+        })
 
     # ------------------------------------------------------------------
-    # 5. Success
+    # 6. Success
     # ------------------------------------------------------------------
     elapsed_ms = int((time.monotonic() - start_mono) * 1000)
     truncated = bool(getattr(rows, "truncated", False))
@@ -424,12 +530,17 @@ async def executor_node(state: AgentState) -> dict:
         truncated,
     )
 
-    return {
+    metadata = _meta({
+        "execution_time_ms": elapsed_ms,
+        "row_count": row_count,
+        "truncated": truncated,
+    })
+    if row_count == 0 and empty_note:
+        # Empty-result honesty: the answer must not report "no results" as a fact when a
+        # filter value was repaired or could never have matched.
+        metadata["empty_result_reason"] = empty_note
+    return _with_repairs({
         "db_results": rows,
         "error_log": None,
-        "execution_metadata": {
-            "execution_time_ms": elapsed_ms,
-            "row_count": row_count,
-            "truncated": truncated,
-        },
-    }
+        "execution_metadata": metadata,
+    })

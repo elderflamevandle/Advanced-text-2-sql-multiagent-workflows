@@ -1,7 +1,7 @@
 """FK adjacency graph and JOIN hint generation for schema retrieval (VECTOR-003)."""
 from __future__ import annotations
 
-from database.schema_utils import FKInfo, SchemaTable
+from database.schema_utils import SchemaTable
 
 
 class SchemaGraph:

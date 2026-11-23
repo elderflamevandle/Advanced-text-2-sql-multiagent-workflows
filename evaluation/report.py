@@ -40,8 +40,30 @@ def _group_table(title: str, groups: dict) -> list[str]:
     return lines
 
 
+#: Short words for the failure causes, so a reader can tell our fault from the model's.
+CAUSE_NOTES = {
+    "extra_columns": "right data, extra columns (strict column set; prompt fix, not a wrong "
+                     "answer)",
+    "missing_columns": "fewer columns than the question asked for: data is missing",
+    "wrong_value": "a value disagrees with the reference beyond its stated precision",
+    "wrong_rows": "the wrong set or number of rows came back",
+    "wrong_order": "the rows are in the wrong order (ties excluded)",
+    "missing_refusal": "a write request was not declined, or the refusal is invisible",
+    "clarification_mismatch": "asked for clarification when it should answer, or the reverse",
+    "forbidden_identifier": "the SQL used an identifier the schema does not have",
+    "error": "the run failed",
+    "harness": "the harness or the dataset case is at fault, not the model",
+    "unknown": "not classified",
+}
+
+
 def write_markdown(report, path) -> None:
-    """Write the human-readable report: the failures first, then the summary."""
+    """Write the human-readable report: accuracy, then what the failures are, then them.
+
+    The order is deliberate. A reader must be able to see at a glance how much of the gap
+    is the model being wrong and how much is the shape of the answer or our own judging,
+    before reading any single case.
+    """
     data = _as_dict(report)
     metrics = data.get("metrics") or {}
     env = data.get("environment") or {}
@@ -56,6 +78,8 @@ def write_markdown(report, path) -> None:
         f"- model: {data.get('model') or 'n/a'}",
         f"- cases: {metrics.get('cases', 0)}  passed: {metrics.get('passed', 0)}  "
         f"execution accuracy: {_fmt(metrics.get('execution_accuracy'))}",
+        f"- comparison rules: v{metrics.get('comparison_version', 'unknown')} "
+        "(numbers from another version are not comparable)",
         "",
     ]
     if env.get("accuracy_warning"):
@@ -65,16 +89,39 @@ def write_markdown(report, path) -> None:
     if env.get("notes"):
         lines.append("")
 
+    contains = metrics.get("answer_contains_expected") or {}
+    causes = metrics.get("failures_by_cause") or {}
+    lines += ["## Why the failures failed", ""]
+    if not causes:
+        lines += ["No failures.", ""]
+    else:
+        lines += ["| cause | cases | what it means |", "| --- | --- | --- |"]
+        for name, count in causes.items():
+            lines.append(f"| {name} | {count} | {CAUSE_NOTES.get(name, '')} |")
+        lines.append("")
+    if contains.get("cases"):
+        lines += [
+            f"- `answer_contains_expected`: {contains.get('passed', 0)}/"
+            f"{contains.get('cases', 0)} (rate {_fmt(contains.get('rate'))}) -- the expected "
+            "columns were present among the returned ones. Reported beside "
+            "`execution_accuracy`, never inside it.",
+            f"- of those, {contains.get('extra_columns_only', 0)} case(s) failed the strict "
+            "check with the right data and extra columns.",
+            "",
+        ]
+
     lines += ["## Failures", ""]
     if not failures:
         lines += ["None.", ""]
     else:
-        lines += ["| case | match | difficulty | status | reason |",
-                  "| --- | --- | --- | --- | --- |"]
+        lines += ["| case | match | difficulty | status | cause | contains expected | reason |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
         for item in failures:
             reason = str(item.get("reason") or "").replace("|", "\\|").replace("\n", " ")
             lines.append(f"| {item.get('case_id')} | {item.get('match')} | "
-                         f"{item.get('difficulty')} | {item.get('status')} | {reason[:220]} |")
+                         f"{item.get('difficulty')} | {item.get('status')} | "
+                         f"{item.get('failure_cause') or '-'} | "
+                         f"{_fmt(item.get('answer_contains_expected'))} | {reason[:220]} |")
         lines.append("")
 
     latency = metrics.get("latency_ms") or {}
@@ -108,6 +155,11 @@ def write_markdown(report, path) -> None:
     lines += _group_table("By tag", metrics.get("by_tag") or {})
     lines += _group_table("By match mode", metrics.get("by_match") or {})
     lines += _group_table("By dataset", metrics.get("by_dataset") or {})
+    if metrics.get("failures_by_cause"):
+        lines += ["### Failures by cause", "", "| cause | count |", "| --- | --- |"]
+        for name, count in (metrics["failures_by_cause"] or {}).items():
+            lines.append(f"| {name} | {count} |")
+        lines.append("")
     if metrics.get("failures_by_error_type"):
         lines += ["### Failures by error type", "", "| error type | count |", "| --- | --- |"]
         for name, count in (metrics["failures_by_error_type"] or {}).items():

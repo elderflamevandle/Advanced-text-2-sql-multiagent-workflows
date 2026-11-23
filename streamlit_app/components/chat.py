@@ -313,7 +313,8 @@ def _handle_graph_interrupt(exc: GraphInterrupt, config: dict):
 def _process_hitl_decision():
     """Resume graph with the user's HITL decision stored in session_state."""
     from graph.builder import compiled_graph as graph
-    from langgraph.types import Command  # lazy import — avoids sys.modules pollution from test_hitl.py
+    # lazy import — avoids sys.modules pollution from test_hitl.py
+    from langgraph.types import Command
     decision = st.session_state.hitl_decision
     config = st.session_state.hitl_config
 

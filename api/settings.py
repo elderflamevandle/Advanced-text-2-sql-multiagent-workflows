@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     sse_heartbeat_seconds: float = Field(default=15.0, gt=0)
     # Comma-separated list of allowed origins. Empty (default) = CORS middleware not installed.
     cors_origins: str = ""
+    # What an authenticated caller may read when no role has been assigned to it.
+    # False (default) keeps existing keys working: no assignment means read everything.
+    # True makes the absence of an assignment a denial, which is what least privilege
+    # requires -- set it and every caller needs an explicit role before it can query.
+    deny_queries_without_a_role: bool = False
 
     @property
     def admin_key(self) -> str | None:

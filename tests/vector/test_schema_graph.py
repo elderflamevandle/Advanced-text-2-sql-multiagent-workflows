@@ -1,7 +1,6 @@
 """Unit tests for vector/schema_graph.py (VECTOR-003)."""
 from __future__ import annotations
 
-import pytest
 
 from vector.schema_graph import SchemaGraph
 

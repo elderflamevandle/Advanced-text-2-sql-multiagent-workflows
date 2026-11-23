@@ -1,5 +1,4 @@
 """UI-004: Visualization Dashboard tests."""
-import pytest
 import pandas as pd
 
 

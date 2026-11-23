@@ -1,0 +1,56 @@
+{{ include "text2sql.fullname" . }} {{ .Chart.Version }} installed into namespace {{ .Release.Namespace }}.
+
+{{ if not .Values.secrets.existingSecret -}}
+ACTION REQUIRED: no Secret is referenced, so the service has no encryption key, no admin
+key and no provider key. It will start and answer /healthz, but queries will fail and
+stored credentials cannot be encrypted. Create the Secret and upgrade:
+
+  kubectl -n {{ .Release.Namespace }} create secret generic text2sql-secrets \
+    --from-literal=T2S_SECRET_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
+    --from-literal=T2S_ADMIN_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+    --from-literal=T2S_METADATA_URL="postgresql+psycopg://USER:PASSWORD@HOST:5432/t2s" \
+    --from-literal=T2S_CHECKPOINT_URL="postgresql://USER:PASSWORD@HOST:5432/t2s" \
+    --from-literal=GROQ_API_KEY="..."
+
+  helm upgrade {{ .Release.Name }} . --set secrets.existingSecret=text2sql-secrets
+{{- else -}}
+Secrets are read from the Secret {{ .Values.secrets.existingSecret }} in namespace {{ .Release.Namespace }}.
+Keys the chart looks for (missing ones are simply unset):
+{{- range $field, $key := .Values.secrets.keys }}{{ if $key }}
+  - {{ $key }}{{ end }}{{- end }}
+{{- end }}
+
+Next steps:
+
+1. Wait for the pods and check readiness. /readyz is green only when the metadata
+   database, the checkpointer and the connection registry are all up.
+
+     kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "text2sql.fullname" . }}
+     kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "text2sql.fullname" . }} 8000:{{ .Values.service.port }}
+     curl -s localhost:8000/readyz
+
+2. Create a tenant and an API key (needs T2S_ADMIN_API_KEY in the Secret):
+
+     curl -s -X POST localhost:8000/v1/admin/tenants -H "X-Admin-Key: $ADMIN_KEY" \
+       -H 'Content-Type: application/json' -d '{"name":"acme"}'
+
+3. Register the customer's database and ask a question. See the chart README and the
+   project README section "Running as a service".
+
+{{ if not .Values.settings.allowPrivateHosts -}}
+NOTE: settings.allowPrivateHosts is false, so the service refuses any database whose host
+resolves to a private, loopback or link-local address. A database inside this cluster, or
+in the same VPC, is exactly that case. If your databases are in-cluster, set
+`--set settings.allowPrivateHosts=true` and understand the trade-off: the check exists so
+that one tenant cannot aim the service at your internal network, and turning it off
+removes that protection for every tenant.
+{{- end }}
+{{ if .Values.serviceMonitor.enabled -}}
+NOTE: serviceMonitor.enabled is true, but this build exposes no /metrics endpoint. The
+ServiceMonitor will report the target as down until one is added.
+{{- end }}
+{{ if and (gt (int .Values.replicaCount) 1) (not .Values.secrets.keys.checkpointUrl) -}}
+NOTE: more than one replica with no T2S_CHECKPOINT_URL means each pod keeps conversation
+state in its own memory, so a follow-up question routed to another pod loses the thread.
+Point T2S_CHECKPOINT_URL at PostgreSQL.
+{{- end }}

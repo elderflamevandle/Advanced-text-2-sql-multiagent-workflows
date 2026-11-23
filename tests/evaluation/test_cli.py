@@ -2,10 +2,31 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
+
+import pytest
 
 from evaluation.cli import _progress_printer, _split, build_parser, main
 from evaluation.runner import CaseOutcome
+
+# configure_logging() quietens the pipeline's loggers process-wide, which is right for a
+# CLI and wrong to leave behind in a test process: it silenced an unrelated logging
+# assertion in tests/vector when this file ran first. Put every level back afterwards.
+_QUIETENED = ("database", "agents", "catalog", "graph", "llm", "evaluation", "api",
+              "memory", "vector", "httpx")
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging():
+    root = logging.getLogger()
+    before = {name: logging.getLogger(name).level for name in _QUIETENED}
+    root_level, root_handlers = root.level, list(root.handlers)
+    yield
+    for name, level in before.items():
+        logging.getLogger(name).setLevel(level)
+    root.setLevel(root_level)
+    root.handlers[:] = root_handlers
 
 BASELINE = {"slack": 0.0, "metrics": {"execution_accuracy": {"min": 0.9}}}
 REPORT = {"mode": "none", "metrics": {"execution_accuracy": 0.95}, "outcomes": []}

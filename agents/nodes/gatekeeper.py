@@ -13,26 +13,34 @@ logger = logging.getLogger(__name__)
 
 _GATEKEEPER_PROMPT = """You are a query classification assistant for a Text-to-SQL pipeline.
 
-Given a user query and optional chat history, classify the query into exactly one of these categories:
+Given a user query and optional chat history, classify the query into exactly one of \
+these categories:
 - sql: The user wants to query a database (retrieve, aggregate, filter, join data)
 - conversational: The user is chatting, asking about the system, or making non-data requests.
   This system is read-only: if the user asks to change the database itself (insert, update,
   delete or drop data or tables), use this category and explain that only read-only queries
   are supported. Questions that merely mention such words ("deleted accounts",
   "customers who dropped off", "removed items") are ordinary sql questions.
-- follow_up: The user is following up on a previous query and the question only makes sense in context.
+- follow_up: The user is following up on a previous query and the question only makes \
+sense in context.
   This includes a reply to a clarifying question the assistant asked in its last message.
 - ambiguous: The query is too vague to determine intent without clarification
 
 Also extract:
 - intent: A short phrase describing what the user wants
-- response: For conversational/ambiguous categories, provide a helpful response message. For sql/follow_up, leave empty.
+- response: For conversational/ambiguous categories, provide a helpful response \
+message. For sql/follow_up, leave empty.
+- write_request: true only when the user is asking the system to CHANGE the database
+  (insert, update, delete, drop, truncate, alter, create) rather than to read from it.
+  A question that only mentions such a word while asking to read ("deleted accounts",
+  "customers who dropped off", "which tracks were removed") is false.
 
 Respond with ONLY valid JSON in this exact format:
 {{
   "category": "<sql|conversational|follow_up|ambiguous>",
   "intent": "<short description>",
-  "response": "<response text or empty string>"
+  "response": "<response text or empty string>",
+  "write_request": <true|false>
 }}
 
 Chat history:
@@ -52,7 +60,15 @@ _PER_QUERY_RESET = {
     "clarification_question": None,
     "reselect_count": 0,
     "required_tables": None,
+    "refused": None,
+    "refusal_reason": None,
+    "sql_repairs": None,
 }
+
+# Set on the state when the run declines to act (docs/phase5-contracts.md, group 6).
+# Short and user-facing: the formatter turns it into the answer.
+WRITE_REQUEST_REFUSAL = ("That request asks the database to be changed, and this system "
+                         "only reads data.")
 
 _HISTORY_LIMIT = 6
 _HISTORY_MAX_CHARS = 500
@@ -124,7 +140,8 @@ def _parse_json_response(content: str) -> dict:
         return json.loads(text)
     except (ValueError, json.JSONDecodeError):
         logger.warning("Failed to parse LLM JSON response: %s", content[:200])
-        return {"category": "sql", "intent": "unknown", "response": ""}
+        return {"category": "sql", "intent": "unknown", "response": "",
+                "write_request": False}
 
 
 async def gatekeeper_node(state: AgentState) -> dict:
@@ -167,6 +184,7 @@ async def gatekeeper_node(state: AgentState) -> dict:
     category = parsed.get("category", "sql")
     intent = parsed.get("intent", "")
     response_text = parsed.get("response", "")
+    write_request = parsed.get("write_request") is True
 
     # The previous turn ended with a clarifying question: treat this message as its answer
     # so the rewrite below folds it into the original question.
@@ -174,6 +192,21 @@ async def gatekeeper_node(state: AgentState) -> dict:
         category = "follow_up"
 
     result: dict = {**_PER_QUERY_RESET, "query_type": category, "intent": intent}
+
+    # A request to change the database is declined, visibly: the state says so, the router
+    # sends it to the formatter and no SQL is generated or run. This is about what the
+    # question asks the system to DO, never about the words it uses (see the module
+    # docstring): the classifier decides, there is no keyword filter.
+    if write_request:
+        logger.info("gatekeeper_node: declining a write request")
+        return {
+            **result,
+            "query_type": "conversational",
+            "refused": True,
+            "refusal_reason": WRITE_REQUEST_REFUSAL,
+            # final_answer is left to the formatter: it is the single author of the
+            # user-facing refusal message.
+        }
 
     # 6. Follow-up rewrite
     if category == "follow_up":

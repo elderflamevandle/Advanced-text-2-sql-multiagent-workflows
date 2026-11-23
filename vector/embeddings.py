@@ -6,7 +6,7 @@ import threading
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
-from database.schema_utils import ColumnInfo, SchemaTable
+from database.schema_utils import SchemaTable
 
 if TYPE_CHECKING:
     pass

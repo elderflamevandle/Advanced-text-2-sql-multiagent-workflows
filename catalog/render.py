@@ -54,12 +54,20 @@ def _column_line(table: CatalogTable, col: CatalogColumn, fks: dict, *, samples:
     extras: list[str] = []
     if descriptions and col.description:
         extras.append(_clip(col.description, MAX_DESCRIPTION_CHARS))
+    ranged = False
+    if not col.is_pii and col.min_value and col.max_value:
+        # Says where the data ends, so "the last full quarter" and friends are anchored to
+        # the table and not to today's date. Kept even when samples are dropped: it is one
+        # short clause and the only thing in the block that carries that fact.
+        extras.append(f"range: {_value(col.min_value)} to {_value(col.max_value)} "
+                      "(newest value in table)")
+        ranged = True
     if not col.is_pii:                       # PII values never reach a prompt
         if col.enum_values:
             shown = [_value(v) for v in col.enum_values[:MAX_ENUM_VALUES]]
             more = len(col.enum_values) - len(shown)
             extras.append("values: " + ", ".join(shown) + (f", … +{more} more" if more > 0 else ""))
-        elif samples and col.sample_values:
+        elif samples and col.sample_values and not ranged:   # the range says it better
             extras.append("e.g. " + ", ".join(_value(v) for v in col.sample_values[:MAX_SAMPLES]))
     return line + (" -- " + "; ".join(extras) if extras else "")
 
@@ -111,7 +119,8 @@ def render_context(catalog: Catalog, tables: list[str], join_hints, value_hints,
     ``tables`` is taken to be ordered most relevant first. When the text exceeds ``max_chars``
     detail is removed in this order: sample values, column descriptions, non-key columns of
     the least relevant tables (replaced by "... N more columns"), table descriptions, and as a
-    last resort whole tables from the end.
+    last resort whole tables from the end. Date/time ranges are not dropped on the way: they
+    are short and they are what anchors a relative date to the data instead of to today.
     """
     present = [catalog.tables[t] for t in dict.fromkeys(tables) if t in catalog.tables]
     fks = _fk_targets(catalog)

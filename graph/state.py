@@ -52,3 +52,9 @@ class AgentState(TypedDict):
     usage_metadata: Annotated[list, merge_usage_metadata]
     retry_count: int
     final_answer: Optional[str]
+    # Phase 5 (docs/phase5-contracts.md). The run declined to act instead of answering:
+    # a write/DDL request caught by the gatekeeper, or SQL the safety scan blocked.
+    refused: Optional[bool]
+    refusal_reason: Optional[str]     # short, user-facing
+    # Conservative repairs the verifier applied to the SQL: [{kind, before, after, note}].
+    sql_repairs: Optional[list]

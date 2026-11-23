@@ -18,8 +18,25 @@
     "There is no real-LLM accuracy threshold yet: execution accuracy needs a provider key,",
     "which CI does not have. Record a baseline with",
     "'GROQ_API_KEY=... python -m evaluation run --datasets evaluation/datasets --llm real",
-    "--concurrency 2 --out eval-out', review the report, then add a reviewed threshold here."
+    "--concurrency 2 --out eval-out', review the report, then add a reviewed threshold here.",
+    "MEASUREMENT CHANGE (2026-11-20, package Q1). The comparison rules changed, so a number",
+    "measured before this commit is not comparable with one measured after it: numeric values",
+    "now agree at the precision the reference states, 'ordered' allows any arrangement inside",
+    "a tie, and a 'refusal' case passes on an explicit refusal or on nothing-executed. Reports",
+    "carry 'metrics.comparison_version' and the gate below refuses a report stamped with a",
+    "different version, so an old report cannot be gated against new rules unnoticed. Raise",
+    "'comparison_version' here only together with a re-measured set of thresholds.",
+    "Two metrics are reported beside execution_accuracy and deliberately NOT gated or blended",
+    "into it: 'answer_contains_expected' (were the expected columns present among the returned",
+    "ones) and 'failures_by_cause'. Strict execution accuracy (Spider/BIRD: the exact column",
+    "set) stays the headline metric.",
+    "Dataset changes in the same commit (they change what --llm real measures, not --llm none):",
+    "hc-011's expected_sql returned the top 3 insurers for a singular question and now returns",
+    "the rank-1 insurer; hc-008 and hc-023 now state the cut-off (5) their reference always",
+    "took. The real-LLM accuracy threshold is still absent on purpose: re-measure with",
+    "--llm real after this commit, review, then record it below."
   ],
+  "comparison_version": 2,
   "slack": 0.02,
   "metrics": {
     "cases": {
@@ -56,7 +73,7 @@
     }
   },
   "real_mode_candidate": {
-    "comment": "Not enforced. Fill in from a real-LLM run before enabling.",
+    "comment": "Not enforced. Fill in from a real-LLM run measured under comparison_version 2 (the 2026-11-20 reports are version 1 and are not comparable).",
     "execution_accuracy": null,
     "table_recall": null,
     "latency_ms.p95": null

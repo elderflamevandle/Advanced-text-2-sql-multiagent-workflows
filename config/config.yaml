@@ -43,10 +43,27 @@ app:
   # LLM provider to write the answer. Set to false to keep result rows local; the answer
   # is then a deterministic summary (row count + preview).
   summarize_results_with_llm: true
+  # Whether that transfer is allowed when the result includes a column the catalog
+  # flagged as personal data. False (the default) summarises such a result locally
+  # instead: the caller still sees their real rows, the provider never receives them.
+  # Only set this to true where sending personal data to the model vendor is permitted.
+  send_sensitive_rows_to_llm: false
   # When true, the planner may answer with one clarifying question instead of guessing
-  # between materially different readings of the question (no extra LLM call).
+  # between materially different readings of the question (no extra LLM call). When false
+  # the planner always answers, stating its assumption.
   clarification_enabled: true
   log_level: INFO
+
+# SQL verification and conservative repair (verify/), run by the executor before the
+# safety scan. Every repair is recorded in the response as sql_repairs.
+verify:
+  # Master switch. False: the SQL runs exactly as generated and sql_repairs is empty.
+  enabled: true
+  # Fix a string literal that matches a stored value after case/accent folding
+  # ("Helena Holy" -> "Helena Holý"). Never guesses between two candidates.
+  repair_literals: true
+  # Add the configured row limit to a query that has none.
+  add_missing_limit: true
 
 # Schema catalog (catalog/): table and column descriptions, statistics and relationships
 # built once per connection and used to pick the tables for each question.

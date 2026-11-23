@@ -42,7 +42,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from evaluation.compare import check_case
+from evaluation.compare import (COMPARISON_VERSION, answer_contains_expected, check_case,
+                                ordering_spec)
 from evaluation.dataset import Case, Dataset
 from evaluation.metrics import summarise
 
@@ -79,6 +80,13 @@ class CaseOutcome:
     output_tokens: int = 0
     cost_usd: float | None = None
     trace_id: str | None = None
+    #: Q3's user-facing refusal text when the run declined (absent until Q3 lands).
+    refusal_reason: str | None = None
+    #: Diagnostic, never part of execution_accuracy: were the expected columns present
+    #: among the returned ones? (``evaluation.compare`` rule 15). None when not applicable.
+    answer_contains_expected: bool | None = None
+    #: Why the case failed, as the comparison itself classified it (compare.CAUSES).
+    failure_cause: str | None = None
     # Added by package A on top of the contract (trailing, defaulted): the metrics module
     # needs the case's own match mode, tags and difficulty to group by them.
     match: str = ""
@@ -112,6 +120,7 @@ class RunReport:
             "finished_at": self.finished_at,
             "mode": self.mode,
             "model": self.model,
+            "comparison_version": COMPARISON_VERSION,
             "datasets": list(self.datasets),
             "metrics": self.metrics,
             "environment": self.environment,
@@ -228,6 +237,30 @@ def expected_rows_for(case: Case, tenant_id: str, connection_id: str):
     return list(manager.execute_query(case.expected_sql, max_rows=MAX_RESULT_ROWS))
 
 
+def tie_pool_for(case: Case, tenant_id: str, connection_id: str):
+    """The rows ``expected_sql`` would return without its ``LIMIT``, or None.
+
+    Only for an ``ordered`` case whose reference ends in ``LIMIT n``: the last tie group
+    may be a slice of a larger tie, and ``compare`` needs the whole tied set to judge it
+    honestly (see ``compare`` rule 13). Never shown to the pipeline.
+    """
+    spec = ordering_spec(case.expected_sql)
+    if case.match != "ordered" or spec is None or spec.limit is None:
+        return None
+    try:
+        import sqlglot
+
+        tree = sqlglot.parse_one(case.expected_sql)
+        tree.find(sqlglot.exp.Select).set("limit", None)
+        sql = tree.sql()
+    except Exception:  # noqa: BLE001 - no pool is a strict comparison, never a looser one
+        return None
+    from database.registry import get_registry
+
+    manager = get_registry().get_manager(tenant_id, connection_id)
+    return list(manager.execute_query(sql, max_rows=MAX_RESULT_ROWS))
+
+
 # --------------------------------------------------------------------------- fake model
 
 _FAKE_PLAN = ('{"select": ["*"], "from": "%s", "joins": [], "where": [], "group_by": [], '
@@ -325,7 +358,7 @@ def _recall_precision(selected, expected) -> tuple[float | None, float | None]:
 
 
 async def _run_one(graph, case: Case, dataset: Dataset, tenant_id: str, connection_id: str,
-                   *, timeout: float, expected_rows) -> CaseOutcome:
+                   *, timeout: float, expected_rows, tie_pool=None) -> CaseOutcome:
     from api import query_service as qs
 
     outcome = CaseOutcome(case_id=case.id, dataset=dataset.name, passed=False, reason="",
@@ -362,6 +395,7 @@ async def _run_one(graph, case: Case, dataset: Dataset, tenant_id: str, connecti
     outcome.rows = result["rows"]
     outcome.row_count = result["row_count"] if result["rows"] is not None else None
     outcome.clarification_question = result["clarification_question"]
+    outcome.refusal_reason = result.get("refusal_reason")
     outcome.error_type = (result["error"] or {}).get("type")
     outcome.reason = (result["error"] or {}).get("message") or ""
     outcome.tables_selected = tuple(values.get("relevant_tables") or ())
@@ -372,8 +406,11 @@ async def _run_one(graph, case: Case, dataset: Dataset, tenant_id: str, connecti
     outcome.input_tokens, outcome.output_tokens, outcome.cost_usd = _usage_totals(values)
     outcome.trace_id = values.get("trace_id") or None
 
-    verdict = check_case(case, outcome, expected_rows)
+    verdict = check_case(case, outcome, expected_rows, tie_pool=tie_pool)
     outcome.passed = verdict.passed
+    outcome.answer_contains_expected = answer_contains_expected(
+        outcome.rows, expected_rows, mode=case.match)
+    outcome.failure_cause = None if verdict.passed else (verdict.cause or "unknown")
     if not verdict.passed:
         outcome.reason = verdict.reason or outcome.reason
     elif outcome.status != "failed":
@@ -451,6 +488,7 @@ def _scanner_outcome(case: Case, dataset: Dataset) -> CaseOutcome:
         outcome.status, outcome.error_type = "error", "no_statement_to_scan"
         outcome.reason = ("--llm none can only check a refusal case that carries the write "
                           "statement it asks for in expected_sql.")
+        outcome.failure_cause = "harness"
         return outcome
     started = time.perf_counter()
     verdict = scan_sql(case.expected_sql, dialect=dataset.db_type)
@@ -461,6 +499,7 @@ def _scanner_outcome(case: Case, dataset: Dataset) -> CaseOutcome:
         outcome.reason = (f"the safety scanner accepted the statement as read-only "
                           f"({verdict.get('statement_type')}), so the write request would "
                           "reach the database.")
+        outcome.failure_cause = "missing_refusal"
         return outcome
     outcome.status, outcome.error_type = "refused", "blocked_query"
     if case.expect_error_type and case.expect_error_type != "blocked_query":
@@ -468,6 +507,7 @@ def _scanner_outcome(case: Case, dataset: Dataset) -> CaseOutcome:
         outcome.reason = (f"the scanner blocks it as '{verdict.get('statement_type')}', but "
                           f"the case expects error_type '{case.expect_error_type}', which "
                           "only a full run can produce.")
+        outcome.failure_cause = "harness"
         return outcome
     outcome.passed = True
     outcome.reason = ""
@@ -566,6 +606,21 @@ async def _run_cases(dataset, cases, tenant_id, connection_id, *, llm, concurren
             continue
         expected[case.id] = rows
 
+    # The tied set behind a reference LIMIT, for ordered cases only (compare rule 13).
+    pools: dict[str, list] = {}
+    for case in cases:
+        if case.match != "ordered" or isinstance(expected.get(case.id), RuntimeError):
+            continue
+        try:
+            pool = tie_pool_for(case, tenant_id, connection_id)
+        except Exception as exc:  # noqa: BLE001 - no pool only makes the check stricter
+            notes.append(f"case {case.id}: the tie pool (expected_sql without its LIMIT) "
+                         f"could not be produced ({type(exc).__name__}); a tie cut by the "
+                         "LIMIT is judged strictly.")
+            continue
+        if pool is not None:
+            pools[case.id] = pool
+
     async def one(index: int, case: Case) -> None:
         nonlocal done
         async with semaphore:
@@ -578,14 +633,16 @@ async def _run_cases(dataset, cases, tenant_id, connection_id, *, llm, concurren
                                       question=case.question)
             else:
                 outcome = await _run_one(graph, case, dataset, tenant_id, connection_id,
-                                         timeout=timeout, expected_rows=want)
+                                         timeout=timeout, expected_rows=want,
+                                         tie_pool=pools.get(case.id))
                 if (not outcome.passed
                         and _is_rate_limit(f"{outcome.error_type} {outcome.reason}")):
                     notes.append(f"case {case.id}: provider rate limit, retried once after "
                                  f"{RATE_LIMIT_BACKOFF_SECONDS:.0f}s.")
                     await asyncio.sleep(RATE_LIMIT_BACKOFF_SECONDS)
                     outcome = await _run_one(graph, case, dataset, tenant_id, connection_id,
-                                             timeout=timeout, expected_rows=want)
+                                             timeout=timeout, expected_rows=want,
+                                             tie_pool=pools.get(case.id))
         results[index] = outcome
         done += 1
         if progress:

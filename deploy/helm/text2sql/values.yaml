@@ -1,0 +1,284 @@
+# Default values for the text2sql chart.
+#
+# Nothing here is a secret. Every secret is read from a Kubernetes Secret that you create
+# yourself and name under `secrets.existingSecret`; the chart refuses to render if a
+# literal secret value is passed in (see templates/_secrets.tpl).
+
+replicaCount: 2
+
+image:
+  repository: ghcr.io/your-org/text2sql-api
+  # Pin a tag, and in a regulated environment pin the digest as well. When `digest` is
+  # set it wins over `tag`.
+  tag: "2.0.0"
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Names of pre-existing image pull secrets, e.g. [{name: ghcr-creds}].
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # The API does not call the Kubernetes API.
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 8000
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: text2sql.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# ---------------------------------------------------------------------------
+# Secrets: by reference only.
+# ---------------------------------------------------------------------------
+# Create the Secret first, for example:
+#   kubectl create secret generic text2sql-secrets \
+#     --from-literal=T2S_SECRET_KEY=... \
+#     --from-literal=T2S_ADMIN_API_KEY=... \
+#     --from-literal=T2S_METADATA_URL=postgresql+psycopg://... \
+#     --from-literal=T2S_CHECKPOINT_URL=postgresql://... \
+#     --from-literal=GROQ_API_KEY=...
+# then set secrets.existingSecret to its name. The chart only maps keys; it never holds
+# a value. Set a key name to "" to leave that variable unset.
+# Have the chart create an EMPTY Secret named <release>-text2sql-secrets for you to fill
+# in (with kubectl patch, an external-secrets controller or a sealed secret) instead of
+# pointing at one you already manage. Mutually exclusive with secrets.existingSecret.
+createPlaceholderSecret: false
+
+secrets:
+  existingSecret: ""
+  keys:
+    # Fernet key that encrypts stored database credentials. Required whenever the
+    # metadata store is persistent, which it always is in a cluster.
+    secretKey: T2S_SECRET_KEY
+    # Bootstrap key for /v1/admin/*. The admin routes answer 404 while it is unset.
+    adminApiKey: T2S_ADMIN_API_KEY
+    # SQLAlchemy URL for tenants, API keys and connections. Holds a password, so it
+    # lives in the Secret, not in the ConfigMap.
+    metadataUrl: T2S_METADATA_URL
+    # LangGraph checkpoints: postgresql://... (or sqlite:/// on a single replica).
+    checkpointUrl: T2S_CHECKPOINT_URL
+    # Redis URL; only a secret when it carries a password. Leave the key name set and
+    # omit it from the Secret if your Redis needs no credentials, then put the plain URL
+    # in `settings.redisUrl` instead.
+    redisUrl: T2S_REDIS_URL
+    # At least one provider key, or every query fails at the first LLM call.
+    groqApiKey: GROQ_API_KEY
+    openaiApiKey: OPENAI_API_KEY
+    # Optional tracing (Langfuse). Tracing stays off unless both are present.
+    langfusePublicKey: LANGFUSE_PUBLIC_KEY
+    langfuseSecretKey: LANGFUSE_SECRET_KEY
+    # Optional OIDC single sign-on (governance/oidc.py). The client secret is the only
+    # SSO value that is secret; the rest are in `sso` below. SSO is configured only when
+    # issuer, client id, client secret and redirect URI are all present, and the /v1/sso
+    # routes answer 404 until then.
+    ssoClientSecret: T2S_SSO_CLIENT_SECRET
+
+# Extra Secrets to load whole, e.g. [{name: my-extra-secrets}].
+extraEnvFromSecrets: []
+
+# ---------------------------------------------------------------------------
+# Non-secret T2S_* settings. These land in the ConfigMap.
+# ---------------------------------------------------------------------------
+settings:
+  # A database reachable only inside the cluster (a Service name, a ClusterIP, a private
+  # VPC address) is refused unless this is true: the registry rejects private, loopback
+  # and link-local targets so one tenant cannot aim the service at your internal network.
+  # Almost every in-cluster install needs it true, and it weakens that protection for
+  # every tenant. Keep it false if tenants register only public databases.
+  allowPrivateHosts: false
+  # Lets tenants register sqlite/duckdb file paths. Single-tenant installs only.
+  allowFileDatabases: false
+  # Plain Redis URL when it carries no password. Ignored if the Secret provides the key.
+  redisUrl: ""
+  # local | open | closed: what the limiter does while Redis is unreachable.
+  rateLimitFailMode: local
+  rateLimitPerMinute: 60
+  maxConcurrentQueries: 8
+  requestTimeoutSeconds: 120
+  maxResultRows: 100
+  maxOpenConnections: 50
+  connectionIdleTtl: 900
+  checkpointPoolSize: 10
+  # Comma-separated allowed origins. Empty = the CORS middleware is not installed.
+  corsOrigins: ""
+  logLevel: INFO
+  tracingEnabled: true
+  # true puts question text and generated SQL on trace spans. Never for a database with
+  # personal data.
+  traceContent: false
+
+# Optional OIDC single sign-on. Non-secret parts only: the client secret goes in the
+# Secret, under secrets.keys.ssoClientSecret. Leave issuer empty to keep SSO off.
+sso:
+  issuer: ""
+  clientId: ""
+  redirectUri: ""
+  # Claim holding group names (default: groups).
+  groupClaim: ""
+  # Comma-separated email domains allowed to sign in; empty means any.
+  allowedDomains: ""
+  # Default: openid email profile.
+  scopes: ""
+  # Lifetime of a session created by an SSO login, in seconds.
+  sessionTtlSeconds: 0
+
+# Anything else, verbatim: [{name: PYTHONHASHSEED, value: "0"}]
+extraEnv: []
+
+# ---------------------------------------------------------------------------
+# Resources
+# ---------------------------------------------------------------------------
+# Derived from docs/load-test-2026-11.md (measured 2026-11, shared build container, 2 CPUs,
+# scripted model, SQLite, in-process rate limiter):
+#   mean CPU 0.58 cores at 1-32 concurrent clients, ~67 ms of CPU per request
+#   RSS 140 MiB idle, 175 MiB peak under load, against an 11-table schema
+# The request is the measured mean rounded down. The limit is far above it on purpose: a
+# real deployment adds provider TLS, bigger result sets and a schema-catalog build next to
+# live traffic, and 67 ms/request means one core tops out near 15 rps, so a limit at the
+# mean would throttle every burst. Memory sits well above the measured peak because the
+# catalog and the schema cache grow with the customer's schema, which the load test never
+# varied. Re-measure against your own schemas and a real provider.
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi
+
+# ---------------------------------------------------------------------------
+# Probes. /healthz has no dependencies; /readyz checks the metadata database, the
+# checkpointer and the connection registry, all of which are built in the lifespan.
+# The schema catalog is built on demand per connection, after startup, and a build can
+# occupy a worker thread for a while: startupProbe gives the process room to come up and
+# the readiness failureThreshold tolerates a slow /readyz without killing the pod.
+# ---------------------------------------------------------------------------
+probes:
+  startup:
+    enabled: true
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  liveness:
+    enabled: true
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    enabled: true
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    # /readyz pings the metadata database with a 5 s timeout of its own.
+    timeoutSeconds: 8
+    failureThreshold: 6
+
+# Time for in-flight queries to finish. Longer than settings.requestTimeoutSeconds is
+# pointless; shorter cuts off running queries.
+terminationGracePeriodSeconds: 130
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  capabilities:
+    drop: ["ALL"]
+
+# Writable emptyDir mounts, needed because the root filesystem is read-only.
+# /app/.t2s: local metadata/checkpoint files when no external database is configured.
+# /tmp: temporary files (the throwaway metadata store, sqlglot/pydantic scratch).
+# /home/app: provider SDK and HuggingFace caches when the vector extra is installed.
+writableVolumes:
+  - name: state
+    mountPath: /app/.t2s
+    sizeLimit: 256Mi
+  - name: tmp
+    mountPath: /tmp
+    sizeLimit: 256Mi
+  - name: home
+    mountPath: /home/app
+    sizeLimit: 512Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  # The service is LLM-latency bound, so CPU is a weak signal; it is still the only
+  # metric available without an adapter. Set `customMetrics` if you have one.
+  targetCPUUtilizationPercentage: 70
+  targetMemoryUtilizationPercentage: 0
+  customMetrics: []
+  behavior: {}
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+  maxUnavailable: ""
+
+networkPolicy:
+  # Default-deny ingress and egress with explicit holes. Leave it off only if a mesh or
+  # another policy controller already governs this namespace.
+  enabled: true
+  # Who may reach the API. Empty = any pod in this namespace.
+  ingressFrom: []
+  # Extra egress rules in Kubernetes form, for the customer's own databases.
+  egressTo: []
+  # DNS: the API resolves provider and database hostnames.
+  allowDNS: true
+  # Egress to the LLM provider and any other public endpoint, on 443. Narrow this with
+  # egressTo and set allowAllEgress443 to false if you run an egress proxy.
+  allowAllEgress443: true
+  # In-cluster Postgres/Redis ports. Combine with ingressFrom/egressTo selectors.
+  allowClusterDatabasePorts: [5432, 6379, 3306]
+
+serviceMonitor:
+  # Needs the Prometheus Operator CRDs. NOTE: this service exposes no /metrics endpoint
+  # yet (observability/ only ships tracing), so a ServiceMonitor will scrape nothing
+  # until one is added. Off by default for that reason.
+  enabled: false
+  path: /metrics
+  port: http
+  interval: 30s
+  scrapeTimeout: 10s
+  labels: {}
+  relabelings: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Spread replicas over nodes by default; set to [] to drop it.
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelectorFromChart: true

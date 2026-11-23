@@ -13,7 +13,8 @@ def render_debug_panel(state: dict, msg_key: str = ""):
     Auto-expands when retry_count > 0 or error_log is present (signals a correction loop ran).
 
     ``msg_key`` is passed through to _render_edit_rerun_section so that text_area and button
-    widget keys are stable and unique per message across reruns (avoids StreamlitDuplicateElementKey).
+    widget keys are stable and unique per message across reruns (avoids
+    StreamlitDuplicateElementKey).
     """
     retry_count = state.get("retry_count", 0)
     has_error = state.get("error_log") is not None
@@ -47,7 +48,6 @@ def _render_query_plan_section(state: dict):
     query_plan = state.get("query_plan")
     if query_plan:
         if isinstance(query_plan, dict):
-            import json
             st.json(query_plan)
         else:
             st.markdown(str(query_plan))
@@ -66,7 +66,8 @@ def _render_retry_section(state: dict):
 
     if error_log:
         if isinstance(error_log, dict):
-            st.error(f"Error [{error_log.get('error_type', 'unknown')}]: {error_log.get('message', '')}")
+            st.error(f"Error [{error_log.get('error_type', 'unknown')}]: "
+                     f"{error_log.get('message', '')}")
         else:
             st.error(str(error_log))
 

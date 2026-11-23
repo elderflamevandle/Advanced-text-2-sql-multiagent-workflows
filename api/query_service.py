@@ -165,6 +165,9 @@ def build_initial_state(question: str, *, tenant_id: str, connection_id: str,
         "approval_status": None,
         "final_answer": None,
         "db_results": None,
+        "refused": None,
+        "refusal_reason": None,
+        "sql_repairs": None,
     }
 
 
@@ -193,6 +196,25 @@ def _error_info(error_log: Any) -> dict:
         return {"type": str(error_log.get("error_type") or "query_failed"),
                 "message": str(error_log.get("message") or "The query failed.")}
     return {"type": "query_failed", "message": str(error_log)}
+
+
+def _is_blocked(error_log: Any) -> bool:
+    """True when the safety scan blocked the SQL: that is a refusal, not a failure."""
+    return isinstance(error_log, dict) and error_log.get("error_type") == "blocked_query"
+
+
+def _sql_repairs(value: Any) -> list[dict]:
+    """Repairs the verifier recorded, shaped for the response. Tolerates its absence: the
+    field is None on a run of an older graph or with verification switched off."""
+    repairs = []
+    for item in (value or ()):
+        if not isinstance(item, dict):
+            continue
+        repairs.append({"kind": str(item.get("kind") or "unknown"),
+                        "before": str(item.get("before") or ""),
+                        "after": str(item.get("after") or ""),
+                        "note": str(item.get("note") or "")})
+    return repairs
 
 
 def build_timings(total_ms: float | None, node_timings) -> dict:
@@ -240,6 +262,8 @@ def build_result(snapshot, thread_id: str, max_rows: int, *, total_ms: float | N
         "pending_approval": None,
         "query_id": values.get("query_id"),
         "clarification_question": None,
+        "refusal_reason": None,
+        "sql_repairs": _sql_repairs(values.get("sql_repairs")),
         "tables_used": (list(values.get("relevant_tables") or [])
                         if values.get("generated_sql") else []),
     }
@@ -252,6 +276,16 @@ def build_result(snapshot, thread_id: str, max_rows: int, *, total_ms: float | N
     if pending_nodes:  # stopped somewhere unexpected: never report it as a success
         result["status"] = "failed"
         result["error"] = {"type": "incomplete_run", "message": "The run did not finish."}
+        return result
+    if values.get("refused") or _is_blocked(values.get("error_log")):
+        # The run declined to act: a write/DDL request the gatekeeper caught, or SQL the
+        # safety scan blocked. Visible as its own status, not as a generic failure; the
+        # error, when there is one, is still reported.
+        result["status"] = "refused"
+        result["refusal_reason"] = (values.get("refusal_reason")
+                                    or "The request was declined: this system only reads data.")
+        if values.get("error_log"):
+            result["error"] = _error_info(values["error_log"])
         return result
     if values.get("error_log"):
         result["status"] = "failed"

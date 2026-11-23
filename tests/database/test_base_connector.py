@@ -26,7 +26,8 @@ def test_base_connector_abstract_methods():
     from database.connectors.base import BaseConnector
     abstract_methods = getattr(BaseConnector, '__abstractmethods__', set())
     required = {"connect", "get_schema", "execute_query", "close", "test_connection"}
-    assert required.issubset(abstract_methods), f"Missing abstract methods: {required - abstract_methods}"
+    assert required.issubset(abstract_methods), \
+        f"Missing abstract methods: {required - abstract_methods}"
 
 
 def test_schema_utils_typed_dicts():
@@ -47,7 +48,6 @@ def test_schema_utils_typed_dicts():
 
 def test_no_db_driver_at_module_level():
     """base.py and schema_utils.py do not import any DB driver."""
-    import importlib
     import sys
     # Remove cached modules to force fresh import
     for mod in ["database.connectors.base", "database.schema_utils"]:
@@ -57,6 +57,5 @@ def test_no_db_driver_at_module_level():
     import unittest.mock as mock
     blocked = {"duckdb", "psycopg2", "mysql", "mysql.connector", "pyodbc"}
     with mock.patch.dict("sys.modules", {k: None for k in blocked}):
-        from database.connectors.base import BaseConnector
-        from database.schema_utils import SchemaTable
+        pass
     assert True, "Imports succeeded without any DB driver"

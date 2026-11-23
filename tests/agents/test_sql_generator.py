@@ -41,7 +41,8 @@ def test_returns_select():
     """sql_generator_node returns generated_sql starting with SELECT."""
     import agents.nodes.sql_generator as sg_mod
 
-    mock_llm = _make_llm_mock("SQL:\nSELECT SUM(Total) FROM Invoice\nEXPLANATION:\nSums all invoice totals.")
+    mock_llm = _make_llm_mock("SQL:\nSELECT SUM(Total) FROM Invoice\n"
+                              "EXPLANATION:\nSums all invoice totals.")
 
     state = make_agent_state(user_query="total revenue")
     state["query_plan"] = {"select": ["SUM(Total)"], "from": "Invoice", "complexity": "simple"}
@@ -60,10 +61,14 @@ def test_returns_with_cte():
     """sql_generator_node accepts SQL starting with WITH (CTE)."""
     import agents.nodes.sql_generator as sg_mod
 
-    mock_llm = _make_llm_mock("SQL:\nWITH monthly AS (SELECT * FROM Invoice) SELECT * FROM monthly\nEXPLANATION:\nUses a CTE.")
+    mock_llm = _make_llm_mock(
+        "SQL:\nWITH monthly AS (SELECT * FROM Invoice) SELECT * FROM monthly\n"
+        "EXPLANATION:\nUses a CTE.")
 
     state = make_agent_state(user_query="monthly breakdown")
-    state["query_plan"] = {"ctes": [{"name": "monthly", "query": "SELECT * FROM Invoice"}], "complexity": "moderate"}
+    state["query_plan"] = {"ctes": [{"name": "monthly",
+                                     "query": "SELECT * FROM Invoice"}],
+                           "complexity": "moderate"}
     with _patch_get_llm(mock_llm):
         result = asyncio.run(sg_mod.sql_generator_node(state))
 
@@ -78,7 +83,8 @@ def test_strips_fences():
     """sql_generator_node strips ```sql fences from LLM output."""
     import agents.nodes.sql_generator as sg_mod
 
-    mock_llm = _make_llm_mock("SQL:\n```sql\nSELECT * FROM Invoice\n```\nEXPLANATION:\nReturns all rows.")
+    mock_llm = _make_llm_mock("SQL:\n```sql\nSELECT * FROM Invoice\n```\n"
+                              "EXPLANATION:\nReturns all rows.")
 
     state = make_agent_state(user_query="all invoices")
     state["query_plan"] = {}
@@ -127,7 +133,8 @@ def test_includes_explanation():
         result = asyncio.run(sg_mod.sql_generator_node(state))
 
     assert result.get("sql_explanation"), "sql_explanation should be non-empty"
-    assert "count" in result["sql_explanation"].lower() or "invoice" in result["sql_explanation"].lower()
+    explanation = result["sql_explanation"].lower()
+    assert "count" in explanation or "invoice" in explanation
 
 
 # ---------------------------------------------------------------------------
@@ -149,7 +156,8 @@ def test_dialect_reminders():
     call_args = mock_llm.ainvoke.call_args
     assert call_args is not None
     messages = call_args[0][0]
-    system_msgs = [m for m in messages if hasattr(m, "content") and ("ILIKE" in m.content or "TO_CHAR" in m.content)]
+    system_msgs = [m for m in messages if hasattr(m, "content")
+                   and ("ILIKE" in m.content or "TO_CHAR" in m.content)]
     assert system_msgs, "Postgres dialect reminder not found in system message"
 
 

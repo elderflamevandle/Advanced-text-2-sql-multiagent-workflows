@@ -7,10 +7,14 @@ folder. One row per dataset per run. Do not edit by hand.
 exercise the harness and the keyless checks (table selection, refusals) and their
 accuracy column is marked accordingly.
 
-| Date | Dataset | Mode | Model | Cases | Passed | Accuracy | p50 ms | p95 ms | Cost |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 2026-11-20 | chinook | real | openai/gpt-oss-120b | 53 | 36 | 0.679 | 2701 | 5621 | unknown |
-| 2026-11-20 | healthcare | real | openai/gpt-oss-120b | 27 | 15 | 0.556 | 2942 | 9750 | unknown |
+A row's comparison version says which judging rules measured it. Rows with
+different versions are not comparable: a change in the rules moves the number
+without the product changing.
+
+| Date | Dataset | Mode | Model | Cmp | Cases | Passed | Accuracy | p50 ms | p95 ms | Cost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-11-20 | chinook | real | openai/gpt-oss-120b | v1 | 53 | 36 | 0.679 | 2701 | 5621 | unknown |
+| 2026-11-20 | healthcare | real | openai/gpt-oss-120b | v1 | 27 | 15 | 0.556 | 2942 | 9750 | unknown |
 
 ## Real-model totals per run
 

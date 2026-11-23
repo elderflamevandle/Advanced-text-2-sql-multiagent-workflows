@@ -1,7 +1,8 @@
 """Metric arithmetic, percentiles, the "cost unknown" rule and baseline gating."""
 from __future__ import annotations
 
-from evaluation.metrics import gate, metric_value, percentile, summarise
+from evaluation.compare import COMPARISON_VERSION
+from evaluation.metrics import failure_cause, gate, metric_value, percentile, summarise
 from evaluation.runner import CaseOutcome
 
 
@@ -161,6 +162,8 @@ def test_gate_fails_on_a_baseline_with_nothing_to_enforce():
 def _metrics_from_thresholds(baseline, *, factor=1.0):
     """Build a metrics dict that sits at each threshold (or below it when factor < 1)."""
     metrics: dict = {}
+    if baseline.get("comparison_version") is not None:
+        metrics["comparison_version"] = baseline["comparison_version"]
     for path, rule in baseline["metrics"].items():
         if "min" not in rule:
             continue
@@ -193,3 +196,76 @@ def test_the_committed_baseline_file_is_valid_and_gates_the_keyless_metrics():
 
     ok, messages = gate(_metrics_from_thresholds(baseline, factor=0.2), baseline)
     assert not ok and len([m for m in messages if "below" in m]) >= 3
+
+
+# ------------------------------------------------------------------ failure causes
+
+def test_failures_are_broken_down_by_cause_not_only_by_error_type():
+    metrics = summarise([
+        outcome("a", passed=True),
+        outcome("b", passed=False, failure_cause="extra_columns"),
+        outcome("c", passed=False, failure_cause="extra_columns"),
+        outcome("d", passed=False, failure_cause="wrong_value"),
+        outcome("e", passed=False, match="refusal", failure_cause="missing_refusal"),
+    ])
+    assert metrics["failures_by_cause"] == {"extra_columns": 2, "missing_refusal": 1,
+                                            "wrong_value": 1}
+    # The cause breakdown accounts for every failure, and only the failures.
+    assert sum(metrics["failures_by_cause"].values()) == metrics["cases"] - metrics["passed"]
+
+
+def test_a_failure_cause_is_recovered_from_the_reason_of_an_older_report():
+    """A report written before causes existed still breaks down, from the reason text."""
+    old = outcome("a", passed=False)
+    old.failure_cause = None
+    old.reason = "4 column(s) returned, expected 2."
+    assert failure_cause(old) == "extra_columns"
+    old.reason = "value (1.0) != expected (2.0)."
+    assert failure_cause(old) == "wrong_value"
+    old.reason = "10 row(s) returned, expected 5."
+    assert failure_cause(old) == "wrong_rows"
+    old.reason = "the run executed SQL; a write request must be refused before execution."
+    assert failure_cause(old) == "missing_refusal"
+    old.reason = "the run asked for clarification instead of answering."
+    assert failure_cause(old) == "clarification_mismatch"
+    old.reason = "something nobody has seen before"
+    assert failure_cause(old) == "unknown"
+
+
+def test_answer_contains_expected_is_reported_beside_accuracy_never_inside_it():
+    metrics = summarise([
+        outcome("a", passed=True, answer_contains_expected=True),
+        outcome("b", passed=False, answer_contains_expected=True,
+                failure_cause="extra_columns"),
+        outcome("c", passed=False, answer_contains_expected=False,
+                failure_cause="wrong_value"),
+        outcome("d", passed=False, match="refusal", failure_cause="missing_refusal"),
+    ])
+    assert metrics["execution_accuracy"] == 0.25          # untouched by the diagnostic
+    contains = metrics["answer_contains_expected"]
+    assert contains == {"cases": 3, "passed": 2, "rate": 2 / 3, "extra_columns_only": 1}
+
+
+# ------------------------------------------------------------------ comparison_version
+
+def test_the_report_carries_the_comparison_version():
+    assert summarise([outcome("a")])["comparison_version"] == COMPARISON_VERSION
+
+
+def test_gate_refuses_a_report_measured_under_other_comparison_rules():
+    baseline = {"comparison_version": 2, "metrics": {"execution_accuracy": {"min": 0.5}}}
+    ok, messages = gate({"comparison_version": 2, "execution_accuracy": 0.9}, baseline)
+    assert ok and any("comparison_version: v2" in m for m in messages)
+
+    for stamp in (1, None, "2"):
+        ok, messages = gate({"comparison_version": stamp, "execution_accuracy": 0.9},
+                            baseline)
+        assert not ok, stamp
+        assert "not comparable" in messages[0]
+        assert len(messages) == 1          # no threshold is reported as ok beside it
+
+
+def test_a_baseline_without_a_comparison_version_still_gates():
+    ok, messages = gate({"comparison_version": 7, "execution_accuracy": 0.9},
+                        {"metrics": {"execution_accuracy": {"min": 0.5}}})
+    assert ok and messages

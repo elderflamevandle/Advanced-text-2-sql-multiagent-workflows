@@ -30,8 +30,8 @@ def test_query_json_happy_path(client, stub_graph, limiter):
     body = response.json()
     assert set(body) == {"thread_id", "status", "answer", "sql", "sql_explanation", "rows",
                          "row_count", "truncated", "error", "usage", "pending_approval",
-                         "query_id", "clarification_question", "tables_used",
-                         "timings", "trace_id"}
+                         "query_id", "clarification_question", "refusal_reason",
+                         "sql_repairs", "tables_used", "timings", "trace_id"}
     assert body["status"] == "completed" and body["error"] is None
     assert body["rows"] == [{"id": 1, "owner": "a"}] and body["row_count"] == 1
     assert body["sql"] == StubGraph.SQL and body["answer"] == "1 row(s)."
@@ -454,3 +454,86 @@ def test_lifespan_builds_missing_collaborators_and_cleans_up(registry, limiter):
         assert client.get("/v1/connections", headers=headers).status_code == 200
     assert app.state.graph is None
     assert registry.closed is False  # an injected registry is left to its owner
+
+
+# --- refusals and sql_repairs in the response (docs/phase5-contracts.md) ---------
+
+def _snapshot(**values):
+    from types import SimpleNamespace
+    return SimpleNamespace(values=values, next=())
+
+
+def test_refused_run_is_reported_as_status_refused():
+    """chinook-049/050/051 came back as status "completed" with an answer, so neither a
+    client nor the harness could tell a refusal from an answer."""
+    from api.query_service import build_result
+
+    result = build_result(_snapshot(
+        refused=True,
+        refusal_reason="That request asks the database to be changed.",
+        final_answer="That request asks the database to be changed. This system only "
+                     "reads data.",
+    ), "t1", max_rows=100)
+
+    assert result["status"] == "refused"
+    assert result["refusal_reason"] == "That request asks the database to be changed."
+    assert "only reads data" in result["answer"]
+    assert result["error"] is None and result["rows"] is None
+
+
+def test_blocked_query_is_refused_and_keeps_its_error_type():
+    """Q1 accepts status "refused" for a refusal case whatever the error type."""
+    from api.query_service import build_result
+
+    result = build_result(_snapshot(
+        error_log={"error_type": "blocked_query", "message": "DELETE is not allowed"},
+        refused=True, refusal_reason="The query the safety check blocked was not run.",
+        final_answer="... This system only reads data ...",
+    ), "t1", max_rows=100)
+
+    assert result["status"] == "refused"
+    assert result["error"]["type"] == "blocked_query"
+    assert result["refusal_reason"]
+
+
+def test_blocked_query_is_refused_even_without_the_state_marker():
+    """A run from an older checkpoint has no `refused` field: the error type is enough."""
+    from api.query_service import build_result
+
+    result = build_result(_snapshot(
+        error_log={"error_type": "blocked_query", "message": "DROP is not allowed"},
+    ), "t1", max_rows=100)
+
+    assert result["status"] == "refused" and result["refusal_reason"]
+
+
+def test_sql_repairs_reach_the_response():
+    from api.query_service import build_result
+
+    repairs = [{"kind": "literal", "before": "'Holy'", "after": "'Holý'",
+                "note": "matched a stored value after accent folding"}]
+    result = build_result(_snapshot(generated_sql="SELECT 1", sql_repairs=repairs,
+                                    db_results=[], final_answer="done"),
+                          "t1", max_rows=100)
+
+    assert result["sql_repairs"] == repairs
+    assert result["status"] == "completed"
+
+
+@pytest.mark.parametrize("value", [None, [], "not a list", [None, 7]])
+def test_sql_repairs_tolerates_a_missing_or_odd_value(value):
+    """Verification is another package's, and may be off or absent."""
+    from api.query_service import build_result
+
+    result = build_result(_snapshot(sql_repairs=value, db_results=[], final_answer="done"),
+                          "t1", max_rows=100)
+    assert result["sql_repairs"] == []
+
+
+def test_normal_failure_is_still_a_failure():
+    from api.query_service import build_result
+
+    result = build_result(_snapshot(
+        error_log={"error_type": "syntax_error", "message": "no such column"},
+    ), "t1", max_rows=100)
+    assert result["status"] == "failed" and result["refusal_reason"] is None

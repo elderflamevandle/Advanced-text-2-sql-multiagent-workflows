@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 _CORRECTION_PLAN_PROMPT = """\
-You are an expert SQL debugger. Analyze the failed SQL query and its error, then produce a structured correction plan.
+You are an expert SQL debugger. Analyze the failed SQL query and its error, then \
+produce a structured correction plan.
 
 Failed SQL:
 {failed_sql}
@@ -226,7 +227,8 @@ async def correction_plan_node(state: AgentState) -> dict:
     fuzzy_suggestions: list = []
     if name_related:
         candidates = _build_candidate_pool(state)
-        error_message = error_log.get("message", "") if isinstance(error_log, dict) else str(error_log)
+        error_message = (error_log.get("message", "") if isinstance(error_log, dict)
+                         else str(error_log))
         unrecognized = _extract_unrecognized_name(error_message)
         if unrecognized and candidates:
             fuzzy_suggestions = get_fuzzy_matches(unrecognized, candidates)
@@ -236,7 +238,8 @@ async def correction_plan_node(state: AgentState) -> dict:
 
     # --- Build prompt ---
     error_message = error_log.get("message", "") if isinstance(error_log, dict) else str(error_log)
-    error_log_json = json.dumps(error_log, indent=2) if isinstance(error_log, dict) else str(error_log)
+    error_log_json = (json.dumps(error_log, indent=2) if isinstance(error_log, dict)
+                      else str(error_log))
     failed_sql = state.get("generated_sql", "") or ""
     user_query = state.get("user_query", "") or ""
 

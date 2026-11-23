@@ -93,7 +93,7 @@ def test_uses_resolved_query():
     mock_vector_module.get_retriever = MagicMock(return_value=mock_retriever)
 
     with patch.dict(sys.modules, {"vector.retriever": mock_vector_module}):
-        result = asyncio.run(schema_linker_node(state))
+        asyncio.run(schema_linker_node(state))
 
     # retrieve_tables must have been called with resolved_query, not user_query
     call_args = mock_retriever.retrieve_tables.call_args

@@ -17,8 +17,10 @@ def sample_schema() -> dict:
             primary_keys=["CustomerId"],
             foreign_keys=[],
             sample_rows=[
-                {"CustomerId": 1, "FirstName": "Luís", "LastName": "Gonçalves", "Email": "luisg@embraer.com.br"},
-                {"CustomerId": 2, "FirstName": "Leonie", "LastName": "Köhler", "Email": "leonekohler@surfeu.de"},
+                {"CustomerId": 1, "FirstName": "Luís", "LastName": "Gonçalves",
+                 "Email": "luisg@embraer.com.br"},
+                {"CustomerId": 2, "FirstName": "Leonie", "LastName": "Köhler",
+                 "Email": "leonekohler@surfeu.de"},
             ],
         ),
         "Invoice": SchemaTable(
@@ -30,7 +32,8 @@ def sample_schema() -> dict:
             ],
             primary_keys=["InvoiceId"],
             foreign_keys=[
-                FKInfo(column="CustomerId", references_table="Customer", references_column="CustomerId"),
+                FKInfo(column="CustomerId", references_table="Customer",
+                       references_column="CustomerId"),
             ],
             sample_rows=[
                 {"InvoiceId": 1, "CustomerId": 2, "InvoiceDate": "2021-01-01", "Total": 1.98},
@@ -47,11 +50,14 @@ def sample_schema() -> dict:
             ],
             primary_keys=["InvoiceLineId"],
             foreign_keys=[
-                FKInfo(column="InvoiceId", references_table="Invoice", references_column="InvoiceId"),
+                FKInfo(column="InvoiceId", references_table="Invoice",
+                       references_column="InvoiceId"),
             ],
             sample_rows=[
-                {"InvoiceLineId": 1, "InvoiceId": 1, "TrackId": 2, "UnitPrice": 0.99, "Quantity": 1},
-                {"InvoiceLineId": 2, "InvoiceId": 1, "TrackId": 4, "UnitPrice": 0.99, "Quantity": 1},
+                {"InvoiceLineId": 1, "InvoiceId": 1, "TrackId": 2, "UnitPrice": 0.99,
+                 "Quantity": 1},
+                {"InvoiceLineId": 2, "InvoiceId": 1, "TrackId": 4, "UnitPrice": 0.99,
+                 "Quantity": 1},
             ],
         ),
     }

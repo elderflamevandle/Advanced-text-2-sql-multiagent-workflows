@@ -25,7 +25,9 @@ def sample_agent_state():
         "schema": {"Artist": {"columns": ["ArtistId", "Name"]}},
         "relevant_tables": ["Artist", "InvoiceLine"],
         "query_plan": "SELECT Artist.Name, SUM(InvoiceLine.UnitPrice) FROM Artist JOIN...",
-        "generated_sql": "SELECT a.Name, SUM(il.UnitPrice) AS total FROM Artist a JOIN InvoiceLine il ON a.ArtistId = il.TrackId GROUP BY a.Name",
+        "generated_sql": ("SELECT a.Name, SUM(il.UnitPrice) AS total FROM Artist a "
+                          "JOIN InvoiceLine il ON a.ArtistId = il.TrackId "
+                          "GROUP BY a.Name"),
         "sql_explanation": "Joins Artist to InvoiceLine via TrackId and sums UnitPrice per artist.",
         "db_results": [{"Name": "AC/DC", "total": 4.95}, {"Name": "Accept", "total": 3.96}],
         "execution_metadata": {"rows": 2, "execution_time_ms": 12},
@@ -35,7 +37,8 @@ def sample_agent_state():
         "sql_history": [],
         "usage_metadata": [
             {"provider": "groq", "model": "llama-3.3-70b-versatile", "node_name": "sql_generator",
-             "input_tokens": 200, "output_tokens": 80, "total_tokens": 280, "estimated_cost_usd": 0.0002}
+             "input_tokens": 200, "output_tokens": 80, "total_tokens": 280,
+             "estimated_cost_usd": 0.0002}
         ],
         "retry_count": 0,
         "final_answer": "Found 2 results. First row: {'Name': 'AC/DC', 'total': 4.95}",

@@ -35,6 +35,8 @@ dev = [
     "pytest>=9.0.0,<10.0.0",
     "pytest-mock>=3.14.0,<4.0.0",
     "ruff>=0.8.0,<1.0.0",
+    # tests/deploy validates the Helm chart's values.schema.json
+    "jsonschema>=4.0",
 ]
 mysql = ["mysql-connector-python>=9.0.0,<10.0.0"]
 postgresql = ["psycopg2-binary>=2.9.0,<3.0.0"]

@@ -1,8 +1,6 @@
 """Tests for streamlit_app/app.py — Task 1 TDD (08-02-PLAN)."""
 import sys
 import importlib
-import uuid
-import pytest
 from unittest.mock import patch, MagicMock
 
 

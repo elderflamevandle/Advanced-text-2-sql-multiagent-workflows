@@ -3,10 +3,16 @@
 Query budget per table (independent of the number of columns):
   1. one aggregate over a LIMITed subquery: COUNT(*), COUNT(col), COUNT(DISTINCT col)
   2. one ``SELECT cols ... LIMIT n`` for sample values
-  3. one UNION ALL query listing the values of all low-cardinality columns (only if any)
-  4. one ``COUNT(*)`` over the whole table, only when the sample hit max_rows_scanned
+  3. one MIN()/MAX() aggregate covering every date/time column at once (only if any)
+  4. one UNION ALL query listing the values of all low-cardinality columns (only if any)
+  5. one ``COUNT(*)`` over the whole table, only when the sample hit max_rows_scanned
 All SQL is built with sqlglot so identifiers are quoted for the dialect. Every failure is
 contained: the affected statistics stay None and the build goes on.
+
+Ranges are collected for date/time columns only. A numeric range is not collected: it does
+not help a model resolve a question ("the last full quarter" needs the end of the data, not
+the largest invoice total), and min/max of an amount, a salary or a risk score is a
+distribution hint about rows that the prompt has no reason to carry.
 """
 from __future__ import annotations
 
@@ -268,6 +274,13 @@ def detect_pii(column_name: str, data_type: str | None = None, sample_values=(),
 
 _TEXT_MARKERS = ("char", "text", "string", "enum", "uuid", "bool", "set(")
 _INT_MARKERS = ("int", "integer", "smallint", "tinyint", "bigint", "year")
+# Declared types that carry a point in time: DATE, DATETIME, DATETIME2, SMALLDATETIME,
+# TIMESTAMP, TIMESTAMPTZ, TIMESTAMP WITH TIME ZONE, TIME. MySQL YEAR is deliberately not
+# here: it is an integer-like year number, not a date.
+_DATE_MARKERS = ("date", "time")
+# A TEXT column only qualifies when every sampled value is zero-padded ISO-8601, which is
+# the one text layout where lexicographic MIN()/MAX() is also chronological.
+_ISO_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}([ T].*)?")
 
 
 def _ident(name: str) -> exp.Identifier:
@@ -311,6 +324,23 @@ def _sample_sql(table: CatalogTable, columns: list[str], limit: int, db_type: st
     query = exp.select(*[exp.column(_ident(c)) for c in columns]) \
         .from_(_table_expr(table)).limit(int(limit))
     return _sql(query, db_type)
+
+
+def _range_sql(table: CatalogTable, columns: list[tuple[int, str]], db_type: str) -> str:
+    """One statement returning (lo_i, hi_i) for every date/time column of the table.
+
+    Deliberately over the whole table and not over the ``max_rows_scanned`` subquery the
+    other statistics use: the point of the range is to tell a model where the data ends, and
+    the newest value of an arbitrary slice of rows is a confidently wrong anchor. MIN()/MAX()
+    aggregate server side and return a single row, so nothing large is transferred, and
+    ``query_timeout`` still bounds the cost.
+    """
+    projections: list[exp.Expression] = []
+    for index, name in columns:
+        col = exp.column(_ident(name))
+        projections.append(exp.cast(exp.Min(this=col.copy()), "text").as_(f"lo_{index}"))
+        projections.append(exp.cast(exp.Max(this=col.copy()), "text").as_(f"hi_{index}"))
+    return _sql(exp.select(*projections).from_(_table_expr(table)), db_type)
 
 
 def _enum_sql(table: CatalogTable, columns: list[tuple[int, str]], limit: int,
@@ -382,6 +412,26 @@ def _enum_eligible(column: CatalogColumn) -> bool:
     return False
 
 
+def _range_eligible(column: CatalogColumn) -> bool:
+    """Whether a MIN()/MAX() range is worth storing for this column.
+
+    Qualifies by *declared* data type: anything whose type names a date or a time. A date
+    kept in a TEXT column qualifies only when its sampled values are all ISO-8601 (see
+    ``_ISO_DATE_RE``); any other text layout, and an epoch integer, is skipped, because
+    ``MIN()`` over 'MM/DD/YYYY' or over 1693267200 produces a misleading anchor rather than
+    no anchor. Numeric columns are out of scope by design (see the module docstring).
+    """
+    if column.is_pii:                        # a PII range is never stored
+        return False
+    dtype = (column.data_type or "").lower()
+    if any(marker in dtype for marker in _DATE_MARKERS):
+        return True
+    if any(marker in dtype for marker in _TEXT_MARKERS):
+        return bool(column.sample_values) and all(
+            _ISO_DATE_RE.fullmatch(str(v).strip()) for v in column.sample_values)
+    return False
+
+
 def _cardinality(distinct: int, non_null: int, options: ProfileOptions) -> str | None:
     if non_null <= 0:
         return None
@@ -398,6 +448,8 @@ def _mark_pii(column: CatalogColumn, reason: str | None) -> None:
     column.pii_reason = reason
     column.sample_values = []
     column.enum_values = None
+    column.min_value = None
+    column.max_value = None
 
 
 def _run(manager, sql: str, options: ProfileOptions, max_rows: int):
@@ -415,12 +467,14 @@ def profile_table(manager, db_type: str, table: CatalogTable, *,
         for column in table.columns:
             if column.is_pii:
                 column.sample_values, column.enum_values = [], None
+                column.min_value, column.max_value = None, None
 
 
 def _profile(manager, db_type: str, table: CatalogTable, options: ProfileOptions) -> None:
     # Name-based PII first: such columns are never sampled at all.
     for column in table.columns:
         column.sample_values, column.enum_values = [], None
+        column.min_value, column.max_value = None, None
         flagged, reason = detect_pii(column.name, column.data_type, (), table_name=table.name)
         if flagged:
             _mark_pii(column, reason)
@@ -505,7 +559,24 @@ def _profile(manager, db_type: str, table: CatalogTable, options: ProfileOptions
             logger.debug("profile_table: sampling %s failed (%s)", table.name,
                          type(exc).__name__)
 
-    # 3. value lists of low-cardinality columns, all in one statement
+    # 3. date/time ranges, all in one statement. PII columns are not selected.
+    range_columns = [(i, c) for i, c in enumerate(profiled) if _range_eligible(c)]
+    if range_columns:
+        try:
+            sql = _range_sql(table, [(i, c.name) for i, c in range_columns], db_type)
+            rows = _run(manager, sql, options, 1)
+            stats = rows[0] if rows else {}
+            for index, column in range_columns:
+                low = _clip(_row_get(stats, f"lo_{index}"), options.max_value_chars)
+                high = _clip(_row_get(stats, f"hi_{index}"), options.max_value_chars)
+                if low is None or high is None:      # all-NULL column, or an unreadable value
+                    continue
+                column.min_value, column.max_value = low, high
+        except Exception as exc:  # noqa: BLE001 - the range stays unknown
+            logger.debug("profile_table: ranges of %s failed (%s)", table.name,
+                         type(exc).__name__)
+
+    # 4. value lists of low-cardinality columns, all in one statement
     enum_columns = [
         (i, c) for i, c in enumerate(profiled)
         if not c.is_pii and c.distinct_count is not None
