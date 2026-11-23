@@ -59,33 +59,39 @@ regenerate the documentation.
 
 ## What has been measured so far
 
-The first real run, 2026-11-20, against `openai/gpt-oss-120b`: **51 of 80 questions
-correct, 63.7%** (Chinook 36/53, healthcare 15/27). Median 2.7 s per question.
+Two real runs against `openai/gpt-oss-120b`, both golden sets, 80 questions:
 
-The 29 failures, from `2026-11-20-failure-analysis.md`:
+| Run | Judged under | Correct | Accuracy |
+|---|---|---|---|
+| 2026-11-20 | comparison v1 | 51 / 80 | 63.7% |
+| 2026-11-23 | comparison v2 | 60 / 80 | 75.0% |
 
-| Cause | Failures |
-|---|---|
-| Extra or missing columns: the right data, but not the columns that were asked for | 10 |
-| Wrong value or precision: mostly our reference queries rounding where the question did not ask for it | 5 |
-| Wrong number of rows: "top 5" returning 10, or a tie returning one row of three | 4 |
-| Refusal not visible: a write request is declined but comes back as a normal answer | 3 |
-| Clarification asked when the question was answerable | 2 |
-| Clarification not asked when the question was ambiguous | 2 |
-| Wrong rows | 2 |
-| Wrong order, or an arbitrary order within a tie | 1 |
+**These two numbers are not a like-for-like comparison, and most of the gap is not an
+improvement in answers.** Ten cases turned from red to green and one turned red. Of the
+ten: six were being judged wrongly before (a reference value compared more precisely than
+it was written, and a row set compared as though its order was asked for), three were
+refusals the harness could not previously see, and one was a reference query that asked
+for three rows where the data has a single clear winner. One is a genuine fix to an
+answer: hc-007 asks for "the last full quarter", and the model used to anchor that to the
+wall clock and answer for a quarter the data does not cover. Date columns now carry their
+oldest and newest value into the schema context, so it anchors to the data instead.
 
-Two of these were our own measurement being wrong rather than the system: rounding in
-reference queries, and demanding one exact order where values tie. Both are now fixed, as
-is a third (a refusal that the harness could not see), and two reference queries that asked
-for an answer the data cannot give were corrected. Nine of the 29 failures above were
-mis-judged rather than wrong. The corrected run will be recorded here as its own row, under
-comparison version 2, so judging changes and real improvements stay apart.
+The regression is hc-012, "How many providers does each supervisor oversee?". The model now
+returns each supervisor's name where it used to return the id, because the prompts were
+told to prefer the name of a thing over its key. The reference query expects the id, so the
+comparison counts it wrong. Our prompt rule and our reference disagree about which is the
+better answer; the reference has not been changed to match the prompt, because a reference
+rewritten to agree with the system it is grading stops being a test.
 
-The one failure worth singling out: a question about customer "Helena Holy" returned
-nothing, because the stored name is "Helena Holý". The system reported "no results" as a
-successful answer. An empty result that comes from a filter that could never match is the
-worst failure mode there is, because it looks like an answer.
+The 20 remaining failures, from `2026-11-23-failure-analysis.md`: wrong rows 5, extra
+columns 5, wrong order 3, missing columns 3, wrong value 2, clarification 2. Two patterns
+in that list are worth naming. The answer-shape rules added in phase 5 did not clear the
+column-count failures: five results still carry columns nobody asked for, and three now
+carry fewer than were asked for, so the instruction moved some cases from over-selecting to
+under-selecting rather than fixing them. And chinook-011 still returns nothing for a
+customer whose stored name is "Holý": the repair that would fix it refuses to run, because
+the column is flagged as personal data and so the catalog stores none of its values to
+compare against. Both are open.
 
 ## Datasets
 

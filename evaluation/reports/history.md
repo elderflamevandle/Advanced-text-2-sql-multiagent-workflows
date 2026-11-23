@@ -15,9 +15,12 @@ without the product changing.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 2026-11-20 | chinook | real | openai/gpt-oss-120b | v1 | 53 | 36 | 0.679 | 2701 | 5621 | unknown |
 | 2026-11-20 | healthcare | real | openai/gpt-oss-120b | v1 | 27 | 15 | 0.556 | 2942 | 9750 | unknown |
+| 2026-11-23 | chinook | real | openai/gpt-oss-120b | v2 | 53 | 43 | 0.811 | 2950 | 5496 | unknown |
+| 2026-11-23 | healthcare | real | openai/gpt-oss-120b | v2 | 27 | 17 | 0.630 | 3372 | 4985 | unknown |
 
 ## Real-model totals per run
 
 | Date | Model | Cases | Passed | Accuracy |
 | --- | --- | --- | --- | --- |
 | 2026-11-20 | openai/gpt-oss-120b | 80 | 51 | 0.637 |
+| 2026-11-23 | openai/gpt-oss-120b | 80 | 60 | 0.750 |
