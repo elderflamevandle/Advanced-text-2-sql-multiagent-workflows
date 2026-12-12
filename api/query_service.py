@@ -13,6 +13,7 @@ import decimal
 import logging
 import math
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Callable
@@ -21,6 +22,7 @@ from api.errors import APIError
 from api.limits import Permit, QueryAdmission
 from api.schemas import THREAD_ID_PATTERN
 from api.settings import Settings
+from observability import tracing
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +165,9 @@ def build_initial_state(question: str, *, tenant_id: str, connection_id: str,
         "approval_status": None,
         "final_answer": None,
         "db_results": None,
+        "refused": None,
+        "refusal_reason": None,
+        "sql_repairs": None,
     }
 
 
@@ -193,11 +198,50 @@ def _error_info(error_log: Any) -> dict:
     return {"type": "query_failed", "message": str(error_log)}
 
 
-def build_result(snapshot, thread_id: str, max_rows: int) -> dict:
+def _is_blocked(error_log: Any) -> bool:
+    """True when the safety scan blocked the SQL: that is a refusal, not a failure."""
+    return isinstance(error_log, dict) and error_log.get("error_type") == "blocked_query"
+
+
+def _sql_repairs(value: Any) -> list[dict]:
+    """Repairs the verifier recorded, shaped for the response. Tolerates its absence: the
+    field is None on a run of an older graph or with verification switched off."""
+    repairs = []
+    for item in (value or ()):
+        if not isinstance(item, dict):
+            continue
+        repairs.append({"kind": str(item.get("kind") or "unknown"),
+                        "before": str(item.get("before") or ""),
+                        "after": str(item.get("after") or ""),
+                        "note": str(item.get("note") or "")})
+    return repairs
+
+
+def build_timings(total_ms: float | None, node_timings) -> dict:
+    """``{"total_ms": float, "nodes": [{"node", "duration_ms"}]}``.
+
+    ``nodes`` is one entry per node execution, in order, so a correction loop shows its
+    repeats. ``total_ms`` is the wall clock of the whole run when the caller measured it,
+    otherwise the sum of the node durations.
+    """
+    nodes = [{"node": str(entry.get("node")), "duration_ms": float(entry.get("duration_ms") or 0.0)}
+             for entry in (node_timings or ()) if isinstance(entry, dict)]
+    if total_ms is None:
+        total_ms = sum(entry["duration_ms"] for entry in nodes)
+    return {"total_ms": round(float(total_ms), 1), "nodes": nodes}
+
+
+def build_result(snapshot, thread_id: str, max_rows: int, *, total_ms: float | None = None,
+                 node_timings=None, trace_id: str | None = None) -> dict:
     """Shape a LangGraph state snapshot into the public query response."""
+    from llm.usage_tracker import total_cost
+
     values = dict(getattr(snapshot, "values", None) or {})
     pending_nodes = tuple(getattr(snapshot, "next", None) or ())
     usage_entries = values.get("usage_metadata") or []
+    # None when any call used a model with no price in llm.pricing: clients show "unknown",
+    # never $0.00.
+    cost = total_cost(usage_entries)
     result: dict[str, Any] = {
         "thread_id": thread_id,
         "status": "completed",
@@ -210,13 +254,16 @@ def build_result(snapshot, thread_id: str, max_rows: int) -> dict:
         "error": None,
         "usage": {
             "total_tokens": int(sum((e.get("total_tokens") or 0) for e in usage_entries)),
-            "estimated_cost_usd": round(
-                float(sum((e.get("estimated_cost_usd") or 0.0) for e in usage_entries)), 6),
+            "estimated_cost_usd": None if cost is None else round(cost, 6),
             "calls": len(usage_entries),
         },
+        "timings": build_timings(total_ms, node_timings),
+        "trace_id": trace_id,
         "pending_approval": None,
         "query_id": values.get("query_id"),
         "clarification_question": None,
+        "refusal_reason": None,
+        "sql_repairs": _sql_repairs(values.get("sql_repairs")),
         "tables_used": (list(values.get("relevant_tables") or [])
                         if values.get("generated_sql") else []),
     }
@@ -229,6 +276,16 @@ def build_result(snapshot, thread_id: str, max_rows: int) -> dict:
     if pending_nodes:  # stopped somewhere unexpected: never report it as a success
         result["status"] = "failed"
         result["error"] = {"type": "incomplete_run", "message": "The run did not finish."}
+        return result
+    if values.get("refused") or _is_blocked(values.get("error_log")):
+        # The run declined to act: a write/DDL request the gatekeeper caught, or SQL the
+        # safety scan blocked. Visible as its own status, not as a generic failure; the
+        # error, when there is one, is still reported.
+        result["status"] = "refused"
+        result["refusal_reason"] = (values.get("refusal_reason")
+                                    or "The request was declined: this system only reads data.")
+        if values.get("error_log"):
+            result["error"] = _error_info(values["error_log"])
         return result
     if values.get("error_log"):
         result["status"] = "failed"
@@ -272,6 +329,44 @@ async def _drive(graph, graph_input, config: dict, on_stage: Callable[[str], Non
     return await graph.aget_state(config)
 
 
+async def _run_traced(graph, *, graph_input, config: dict, thread_id: str, tenant_id: str,
+                      settings: Settings, on_stage, interrupt_before, groq_api_key,
+                      openai_api_key, question, connection_id, db_type, decision=None) -> dict:
+    """Drive the graph inside one query span, timing every node.
+
+    The span carries identifiers and counters only (see observability/tracing.py for what
+    is deliberately not recorded). Tracing being unavailable or failing changes nothing
+    about the result. Node durations are collected in a context-local list, not in the
+    checkpointed state.
+    """
+    started = time.perf_counter()
+    with tracing.collect_timings() as node_timings, tracing.span(
+            "query", tenant_id=tenant_id, connection_id=connection_id, db_type=db_type,
+            thread_id=thread_id, approval_decision=decision,
+            **tracing.content_attributes("question", question)):
+        trace_id = tracing.current_trace_id()
+        try:
+            with llm_credentials(groq_api_key, openai_api_key):
+                snapshot = await _drive(graph, graph_input, config, on_stage, interrupt_before)
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+        result = build_result(snapshot, thread_id, settings.max_result_rows,
+                              total_ms=elapsed_ms, node_timings=node_timings,
+                              trace_id=trace_id)
+        usage = result.get("usage") or {}
+        tracing.set_attributes(
+            status=result.get("status"), query_id=result.get("query_id"),
+            row_count=result.get("row_count"), truncated=result.get("truncated"),
+            tables_selected=result.get("tables_used"),
+            table_count=len(result.get("tables_used") or []),
+            total_tokens=usage.get("total_tokens"), llm_calls=usage.get("calls"),
+            estimated_cost_usd=usage.get("estimated_cost_usd"),
+            cost_known=usage.get("estimated_cost_usd") is not None,
+            latency_ms=round(elapsed_ms, 1),
+            error_type=(result.get("error") or {}).get("type"))
+    return result
+
+
 async def run_query(graph, *, initial_state: dict, tenant_id: str, thread_id: str,
                     require_approval: bool | None, settings: Settings,
                     groq_api_key: str | None = None, openai_api_key: str | None = None,
@@ -281,9 +376,13 @@ async def run_query(graph, *, initial_state: dict, tenant_id: str, thread_id: st
     # Per-request approval: a static breakpoint in front of the hitl node, independent of
     # the global hitl.enabled switch that the node itself reads from config.yaml.
     interrupt_before = [HITL_NODE] if require_approval else None
-    with llm_credentials(groq_api_key, openai_api_key):
-        snapshot = await _drive(graph, initial_state, config, on_stage, interrupt_before)
-    return build_result(snapshot, thread_id, settings.max_result_rows)
+    return await _run_traced(
+        graph, graph_input=initial_state, config=config, thread_id=thread_id,
+        tenant_id=tenant_id, settings=settings, on_stage=on_stage,
+        interrupt_before=interrupt_before, groq_api_key=groq_api_key,
+        openai_api_key=openai_api_key, question=initial_state.get("user_query"),
+        connection_id=initial_state.get("connection_id"),
+        db_type=initial_state.get("db_type"))
 
 
 async def load_pending_approval(graph, tenant_id: str, thread_id: str):
@@ -332,9 +431,12 @@ async def resume_with_decision(graph, *, tenant_id: str, thread_id: str, decisio
     """
     config = graph_config(tenant_id, thread_id)
     await graph.aupdate_state(config, approval_update(decision, sql, values), as_node=HITL_NODE)
-    with llm_credentials(groq_api_key, openai_api_key):
-        snapshot = await _drive(graph, None, config, on_stage, None)
-    return build_result(snapshot, thread_id, settings.max_result_rows)
+    return await _run_traced(
+        graph, graph_input=None, config=config, thread_id=thread_id, tenant_id=tenant_id,
+        settings=settings, on_stage=on_stage, interrupt_before=None,
+        groq_api_key=groq_api_key, openai_api_key=openai_api_key,
+        question=values.get("user_query"), connection_id=values.get("connection_id"),
+        db_type=values.get("db_type"), decision=decision)
 
 
 async def with_timeout(coro, settings: Settings):

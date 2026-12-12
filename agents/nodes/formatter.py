@@ -13,6 +13,13 @@ from graph.state import AgentState
 
 logger = logging.getLogger(__name__)
 
+# Sentence every refusal ends with, so a user is always told why nothing ran
+# (docs/phase5-contracts.md, failure group 6).
+READ_ONLY_SENTENCE = ("This system only reads data: it never inserts, updates or deletes "
+                      "anything. Ask a question about what is in the database and I will "
+                      "answer it.")
+BLOCKED_SQL_REFUSAL = "The query the safety check blocked was not run."
+
 MAX_ROWS_FOR_LLM = 20
 MAX_CELL_CHARS = 200
 PREVIEW_ROWS = 5
@@ -59,6 +66,62 @@ def _summarize_with_llm_enabled() -> bool:
         return False
 
 
+def _send_sensitive_rows_to_llm() -> bool:
+    """Read app.send_sensitive_rows_to_llm from config (default False).
+
+    Off by default on purpose: summarising a result costs one provider call that carries
+    the rows themselves off-network. The caller is entitled to their own data; a model
+    vendor is not, so a result that includes a column the catalog flagged as personal is
+    summarised locally instead. Set this to true only where that transfer is permitted.
+    """
+    try:
+        from llm.config import get_section  # noqa: PLC0415
+        return bool(get_section("app").get("send_sensitive_rows_to_llm", False))
+    except Exception:  # noqa: BLE001 - unreadable config is not permission
+        return False
+
+
+def _sensitive_columns(state: AgentState) -> set[str]:
+    """Lower-cased names of columns the tenant's catalog flagged as personal data.
+
+    Never raises and never builds a catalog: with no catalog there is nothing to compare
+    against, which is reported as "none known" rather than as "none exist" -- the caller
+    decides what to do with that.
+    """
+    connection_id = state.get("connection_id")
+    if not connection_id:
+        return set()
+    try:
+        from agents.services import catalog_service  # noqa: PLC0415
+
+        service = catalog_service()
+        getter = getattr(service, "catalog", None) or getattr(service, "_catalog", None)
+        catalog = getter(state.get("tenant_id"), connection_id) if getter else None
+        tables = getattr(catalog, "tables", None) or {}
+        return {str(col.name).lower()
+                for table in tables.values()
+                for col in getattr(table, "columns", []) or []
+                if getattr(col, "is_pii", False)}
+    except Exception:  # noqa: BLE001 - a broken catalog must not break an answer
+        logger.debug("formatter_node: no catalog available for the sensitivity check",
+                     exc_info=True)
+        return set()
+
+
+def _rows_hold_sensitive_data(rows: list, sensitive: set[str]) -> bool:
+    """True when any result column matches a flagged column, by name or `table.column`."""
+    if not sensitive:
+        return False
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for key in row:
+            name = str(key).lower()
+            if name in sensitive or name.rsplit(".", 1)[-1] in sensitive:
+                return True
+    return False
+
+
 def _clip(value, limit: int):
     """Make a cell value JSON-friendly and cap long strings."""
     if value is None or isinstance(value, (bool, int, float)):
@@ -98,6 +161,23 @@ def _format_row(row) -> str:
 def _truncation_note(row_count: int) -> str:
     return (f"The result was truncated at the row limit ({row_count} rows), "
             "so more rows may exist.")
+
+
+def _empty_result_note(state: AgentState) -> str | None:
+    """Why an empty result is empty, when the verification step worked it out.
+
+    An answer of "no rows" reads as a fact about the data when it is often a fact about
+    the query: a value that does not exist in the column, or one this run corrected. The
+    verifier records that in execution_metadata; a zero-row answer must carry it.
+    """
+    meta = state.get("execution_metadata")
+    if not isinstance(meta, dict):
+        return None
+    reason = meta.get("empty_result_reason")
+    if not isinstance(reason, str):
+        return None
+    reason = " ".join(reason.split())
+    return reason or None
 
 
 def _deterministic_summary(db_results: list, row_count: int, truncated: bool) -> str:
@@ -154,6 +234,12 @@ async def _llm_summary(state: AgentState, db_results: list, row_count: int,
     return None
 
 
+def _refusal_message(reason: str | None) -> str:
+    """The user-facing refusal: the short reason, then the read-only sentence."""
+    reason = " ".join(str(reason or "").split())
+    return f"{reason} {READ_ONLY_SENTENCE}".strip()
+
+
 def _failure_message(error_log, sql_history: list, generated_sql: str) -> str:
     """Path B: a short specific message for known error types, else the attempt report."""
     error_type = error_log.get("error_type") if isinstance(error_log, dict) else None
@@ -170,9 +256,6 @@ def _failure_message(error_log, sql_history: list, generated_sql: str) -> str:
     if error_type == "user_rejected":
         return ("The query was not run because it was rejected during review. "
                 "Rephrase your question if you'd like me to try a different query.")
-    if error_type == "blocked_query":
-        return ("I didn't run that query because the safety check blocked it. "
-                f"Only read-only queries are allowed. Details: {error_msg}")
     if error_type == "no_connection":
         return "No database is connected. Please connect to a database using the sidebar."
 
@@ -210,12 +293,36 @@ async def formatter_node(state: AgentState) -> dict:
     error_log = state.get("error_log")
     sql_history = state.get("sql_history") or []
     generated_sql = state.get("generated_sql", "") or ""
+    error_type = error_log.get("error_type") if isinstance(error_log, dict) else None
+
+    # --- PATH R: the run declined to act ---
+    # Either the gatekeeper caught a write/DDL request, or the safety scan blocked the SQL
+    # the executor was handed. Both end as a refusal the client can see.
+    if state.get("refused") or error_type == "blocked_query":
+        reason = state.get("refusal_reason")
+        if not reason:
+            detail = str((error_log.get("message") if isinstance(error_log, dict)
+                          else "") or "").strip()
+            reason = f"{BLOCKED_SQL_REFUSAL} {detail}".strip() if detail else BLOCKED_SQL_REFUSAL
+        logger.info("formatter_node: refusal path, error_type=%s", error_type)
+        return {
+            "final_answer": _refusal_message(reason),
+            "refused": True,
+            "refusal_reason": " ".join(str(reason).split()),
+        }
 
     # --- PATH A: success ---
     if db_results is not None and error_log is None:
         row_count, truncated = _result_stats(db_results, state.get("execution_metadata"))
         answer = None
-        if db_results and _summarize_with_llm_enabled():
+        send_to_llm = db_results and _summarize_with_llm_enabled()
+        if send_to_llm and not _send_sensitive_rows_to_llm():
+            if _rows_hold_sensitive_data(db_results, _sensitive_columns(state)):
+                logger.info("formatter_node: result holds a column flagged as personal "
+                            "data; summarising locally instead of sending rows to the "
+                            "model")
+                send_to_llm = False
+        if send_to_llm:
             answer = await _llm_summary(state, db_results, row_count, truncated)
         if answer is None:
             answer = _deterministic_summary(db_results, row_count, truncated)
@@ -225,6 +332,10 @@ async def formatter_node(state: AgentState) -> dict:
             # The model is told to mention truncation; make sure the user is always told.
             if truncated and "truncat" not in answer.lower():
                 answer = f"{answer}\n\n{_truncation_note(row_count)}"
+        if row_count == 0:
+            note = _empty_result_note(state)
+            if note and note.lower() not in answer.lower():
+                answer = f"{answer}\n\n{note}"
         logger.info("formatter_node: success path, %d rows, %s summary", len(db_results), source)
         return {"final_answer": answer}
 

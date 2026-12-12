@@ -91,6 +91,10 @@ columns_table = sa.Table(
     sa.Column("description_source", sa.String(16)),
     sa.Column("sample_values", sa.Text),
     sa.Column("enum_values", sa.Text),
+    # Oldest and newest value of a date/time column, so a question about a relative
+    # period ("last quarter") can be anchored to the data. Never set for PII columns.
+    sa.Column("min_value", sa.Text),
+    sa.Column("max_value", sa.Text),
     sa.Column("distinct_count", sa.BigInteger),
     sa.Column("null_fraction", sa.Float),
     sa.Column("cardinality", sa.String(16)),
@@ -181,6 +185,31 @@ def _valid(tenant_id, connection_id) -> bool:
             and isinstance(connection_id, str) and bool(connection_id))
 
 
+def _add_missing_columns(engine: Engine) -> None:
+    """Add columns this version expects to a table an earlier version created.
+
+    ``create_all`` creates missing tables but never alters an existing one, so a catalog
+    store written before a column existed would fail every insert. Each addition here is
+    nullable with no default, which every supported database can add in place.
+    """
+    wanted = {"min_value": "TEXT", "max_value": "TEXT"}
+    try:
+        present = {c["name"] for c in sa.inspect(engine).get_columns(columns_table.name)}
+    except Exception:  # noqa: BLE001 - a brand-new store has nothing to migrate
+        return
+    missing = {name: ddl for name, ddl in wanted.items() if name not in present}
+    if not missing:
+        return
+    with engine.begin() as conn:
+        for name, ddl in missing.items():
+            try:
+                conn.execute(sa.text(
+                    f"ALTER TABLE {columns_table.name} ADD COLUMN {name} {ddl}"))
+            except Exception:  # noqa: BLE001 - another process may have just added it
+                logger.warning("Could not add %s.%s; a catalog save may fail until it "
+                               "exists", columns_table.name, name, exc_info=True)
+
+
 class CatalogStore:
     """Thread-safe, synchronous catalog storage."""
 
@@ -192,6 +221,7 @@ class CatalogStore:
         # An in-memory SQLite engine shares one connection between threads: serialise.
         self._serial = threading.RLock() if isinstance(engine.pool, StaticPool) else None
         _metadata.create_all(engine)
+        _add_missing_columns(engine)
 
     @contextmanager
     def _guard(self):
@@ -280,6 +310,8 @@ class CatalogStore:
                         sample_values=_dumps([] if pii else [str(v) for v in col.sample_values]),
                         enum_values=None if pii or col.enum_values is None
                         else _dumps([str(v) for v in col.enum_values]),
+                        min_value=None if pii else col.min_value,
+                        max_value=None if pii else col.max_value,
                         distinct_count=col.distinct_count, null_fraction=col.null_fraction,
                         cardinality=col.cardinality, is_pii=pii, pii_reason=col.pii_reason,
                     ))
@@ -421,6 +453,8 @@ class CatalogStore:
                 description=row.description, description_source=row.description_source,
                 sample_values=[] if pii else _loads(row.sample_values, []),
                 enum_values=None if pii else _loads(row.enum_values, None),
+                min_value=None if pii else row.min_value,
+                max_value=None if pii else row.max_value,
                 distinct_count=row.distinct_count, null_fraction=row.null_fraction,
                 cardinality=row.cardinality, is_pii=pii, pii_reason=row.pii_reason,
             ))

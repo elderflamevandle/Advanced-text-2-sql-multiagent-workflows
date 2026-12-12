@@ -37,6 +37,10 @@ EXPECTED_FIELDS = {
     "usage_metadata",
     "retry_count",
     "final_answer",
+    # Phase 5: a visible refusal and the verifier's repairs.
+    "refused",
+    "refusal_reason",
+    "sql_repairs",
 }
 
 
@@ -50,7 +54,7 @@ def test_agentstate_has_required_fields():
         f"Field mismatch. Missing: {EXPECTED_FIELDS - set(hints.keys())}, "
         f"Extra: {set(hints.keys()) - EXPECTED_FIELDS}"
     )
-    assert len(hints) == 29
+    assert len(hints) == 32
     assert "db_manager" not in hints
 
 
@@ -113,9 +117,11 @@ def test_routing_executor():
     # Success path: no error → formatter
     assert route_after_executor({"error_log": None, "retry_count": 0}) == "formatter"
     # Error + retry available (count=0) → correction_plan
-    assert route_after_executor({"error_log": "syntax error", "retry_count": 0}) == "correction_plan"
+    assert route_after_executor({"error_log": "syntax error",
+                                 "retry_count": 0}) == "correction_plan"
     # Error + retry available (count=1) → correction_plan
-    assert route_after_executor({"error_log": "column not found", "retry_count": 1}) == "correction_plan"
+    assert route_after_executor({"error_log": "column not found",
+                                 "retry_count": 1}) == "correction_plan"
     # Error + retries exhausted (count=2) → formatter
     assert route_after_executor({"error_log": "persistent error", "retry_count": 2}) == "formatter"
 

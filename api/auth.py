@@ -166,6 +166,20 @@ class AuthStore:
                              .values(revoked_at=_iso(_now())))
         return True
 
+    def authenticate_with_key(self, presented: str | None) -> tuple[Tenant, str] | None:
+        """Like :meth:`authenticate`, but also returns the id of the key that was used.
+
+        The key id is what a role is assigned to (subject ``key:<id>``).
+        """
+        tenant = self.authenticate(presented)
+        if tenant is None:
+            return None
+        digest = hash_api_key(presented or "")
+        with self._lock, self._engine().connect() as conn:
+            row = conn.execute(sa.select(api_keys_table.c.id)
+                               .where(api_keys_table.c.key_hash == digest)).first()
+        return (tenant, row.id) if row is not None else None
+
     def authenticate(self, presented: str | None) -> Tenant | None:
         """Return the tenant for a valid, unrevoked key, else None."""
         if not presented or len(presented) > MAX_KEY_LENGTH \
@@ -198,3 +212,178 @@ class AuthStore:
                              .where(api_keys_table.c.id == row.id)
                              .values(last_used_at=_iso(now)))
             return Tenant(id=row.tenant_id, name=row.name, created_at=row.created_at)
+
+
+# ---------------------------------------------------------------------------
+# SSO logins and session tokens (E1)
+# ---------------------------------------------------------------------------
+#
+# Two more tables in the same metadata engine:
+#
+# ``t2s_sso_logins``    one row per login in flight: the PKCE verifier and the nonce,
+#                       keyed by the *hash* of the ``state`` value. A row is deleted the
+#                       first time it is used, so a replayed ``state`` finds nothing.
+# ``t2s_sso_sessions``  session tokens issued by this service after a verified login.
+#                       Like API keys, a token is generated server-side, returned once
+#                       and stored only as its SHA-256 digest, with an expiry.
+
+SESSION_PREFIX = "t2ss_"
+DEFAULT_SESSION_TTL_SECONDS = 3600
+LOGIN_TTL_SECONDS = 600
+
+sso_logins_table = sa.Table(
+    "t2s_sso_logins", metadata,
+    sa.Column("state_hash", sa.String(64), primary_key=True),
+    sa.Column("code_verifier", sa.String(128), nullable=False),
+    sa.Column("nonce", sa.String(128), nullable=False),
+    sa.Column("created_at", sa.String(40), nullable=False),
+    sa.Column("expires_at", sa.String(40), nullable=False),
+    sa.Column("return_to", sa.String(500), nullable=True),
+)
+
+sso_sessions_table = sa.Table(
+    "t2s_sso_sessions", metadata,
+    sa.Column("id", sa.String(32), primary_key=True),
+    sa.Column("tenant_id", sa.String(128), nullable=False, index=True),
+    sa.Column("subject", sa.String(256), nullable=False),
+    sa.Column("role_name", sa.String(128), nullable=True),
+    sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
+    sa.Column("created_at", sa.String(40), nullable=False),
+    sa.Column("expires_at", sa.String(40), nullable=False),
+    sa.Column("revoked_at", sa.String(40), nullable=True),
+)
+
+
+@dataclass(frozen=True)
+class Session:
+    id: str
+    tenant_id: str
+    subject: str
+    role_name: str | None
+    created_at: str
+    expires_at: str
+
+
+def generate_session_token() -> str:
+    return SESSION_PREFIX + secrets.token_urlsafe(32)
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+class SessionStore:
+    """Logins in flight and issued session tokens. Synchronous and thread-safe."""
+
+    def __init__(self, engine_factory=None):
+        if engine_factory is None:
+            from database.metadata import get_engine
+            engine_factory = get_engine
+        self._engine_factory = engine_factory
+        self._lock = threading.RLock()
+        self._schema_engine = None
+
+    def _engine(self) -> sa.Engine:
+        engine = self._engine_factory()
+        if self._schema_engine is not engine:
+            metadata.create_all(engine)
+            self._schema_engine = engine
+        return engine
+
+    def ensure_schema(self) -> None:
+        with self._lock:
+            self._engine()
+
+    # -- logins in flight ------------------------------------------------------
+
+    def start_login(self, state: str, code_verifier: str, nonce: str, *,
+                    ttl_seconds: int = LOGIN_TTL_SECONDS,
+                    return_to: str | None = None) -> None:
+        now = _now()
+        with self._lock, self._engine().begin() as conn:
+            conn.execute(sso_logins_table.delete().where(
+                sso_logins_table.c.expires_at < _iso(now)))
+            conn.execute(sso_logins_table.insert().values(
+                state_hash=hash_api_key(state), code_verifier=code_verifier, nonce=nonce,
+                created_at=_iso(now), expires_at=_iso(now + timedelta(seconds=ttl_seconds)),
+                return_to=(return_to or None)))
+
+    def consume_login(self, state: str | None) -> dict | None:
+        """Return and delete the login for ``state``; None when unknown or expired.
+
+        Single use: a replayed ``state`` finds no row the second time.
+        """
+        if not state:
+            return None
+        digest = hash_api_key(state)
+        with self._lock, self._engine().begin() as conn:
+            row = conn.execute(sa.select(sso_logins_table).where(
+                sso_logins_table.c.state_hash == digest)).first()
+            if row is None:
+                return None
+            conn.execute(sso_logins_table.delete().where(
+                sso_logins_table.c.state_hash == digest))
+        expires = _parse_iso(row.expires_at)
+        if expires is None or expires < _now():
+            return None
+        return {"code_verifier": row.code_verifier, "nonce": row.nonce,
+                "return_to": row.return_to}
+
+    # -- session tokens --------------------------------------------------------
+
+    def create_session(self, tenant_id: str, subject: str, role_name: str | None = None, *,
+                       ttl_seconds: int = DEFAULT_SESSION_TTL_SECONDS
+                       ) -> tuple[Session, str]:
+        """Issue a session token. Returns (record, plaintext); plaintext is not stored."""
+        plaintext = generate_session_token()
+        now = _now()
+        session = Session(id=uuid.uuid4().hex, tenant_id=tenant_id, subject=subject,
+                          role_name=role_name, created_at=_iso(now),
+                          expires_at=_iso(now + timedelta(seconds=ttl_seconds)))
+        with self._lock, self._engine().begin() as conn:
+            conn.execute(sso_sessions_table.insert().values(
+                id=session.id, tenant_id=tenant_id, subject=subject, role_name=role_name,
+                token_hash=hash_api_key(plaintext), created_at=session.created_at,
+                expires_at=session.expires_at))
+        return session, plaintext
+
+    def authenticate_session(self, presented: str | None) -> Session | None:
+        """The session for a valid, unexpired, unrevoked token, else None."""
+        if not presented or len(presented) > MAX_KEY_LENGTH \
+                or not presented.startswith(SESSION_PREFIX):
+            return None
+        digest = hash_api_key(presented)
+        with self._lock, self._engine().connect() as conn:
+            row = conn.execute(sa.select(sso_sessions_table).where(
+                sso_sessions_table.c.token_hash == digest)).first()
+        stored = row.token_hash if row is not None else "0" * 64
+        if row is None or not constant_time_equals(stored, digest) or row.revoked_at:
+            return None
+        expires = _parse_iso(row.expires_at)
+        if expires is None or expires < _now():
+            return None
+        return Session(id=row.id, tenant_id=row.tenant_id, subject=row.subject,
+                       role_name=row.role_name, created_at=row.created_at,
+                       expires_at=row.expires_at)
+
+    def revoke_session(self, session_id: str) -> bool:
+        with self._lock, self._engine().begin() as conn:
+            return bool(conn.execute(
+                sso_sessions_table.update()
+                .where(sa.and_(sso_sessions_table.c.id == session_id,
+                               sso_sessions_table.c.revoked_at.is_(None)))
+                .values(revoked_at=_iso(_now()))).rowcount)
+
+    def purge_expired(self) -> int:
+        with self._lock, self._engine().begin() as conn:
+            now = _iso(_now())
+            conn.execute(sso_logins_table.delete().where(
+                sso_logins_table.c.expires_at < now))
+            return conn.execute(sso_sessions_table.delete().where(
+                sso_sessions_table.c.expires_at < now)).rowcount

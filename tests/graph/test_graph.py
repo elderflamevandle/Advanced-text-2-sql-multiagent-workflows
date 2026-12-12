@@ -1,7 +1,6 @@
 import asyncio
 import uuid
 
-import pytest
 from graph.builder import compiled_graph
 from graph.conditions import route_after_hitl
 from tests.graph.conftest import make_initial_state

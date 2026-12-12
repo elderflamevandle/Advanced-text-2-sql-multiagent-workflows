@@ -1,9 +1,6 @@
 import asyncio
 import pytest
-import sys
-import types
-import importlib
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +61,8 @@ def test_usage_metadata_extracted():
     """After successful ainvoke, usage dict appended to state['usage_metadata']."""
     async def _run():
         mock_groq = MagicMock()
-        mock_groq.ainvoke = AsyncMock(return_value=_mock_response(input_tokens=200, output_tokens=80))
+        mock_groq.ainvoke = AsyncMock(
+            return_value=_mock_response(input_tokens=200, output_tokens=80))
         mock_groq.model_name = "llama-3.3-70b-versatile"
         mock_openai = MagicMock()
         mock_ollama = MagicMock()
@@ -123,7 +121,7 @@ def test_groq_timeout_triggers_openai():
         mock_ollama = MagicMock()
 
         client, _ = _make_client(mock_groq, mock_openai, mock_ollama)
-        result = await client.ainvoke(["test"])
+        await client.ainvoke(["test"])
         assert mock_openai.ainvoke.call_count == 1
 
     asyncio.run(_run())
@@ -145,7 +143,7 @@ def test_groq_connection_error_triggers_openai():
         mock_ollama = MagicMock()
 
         client, _ = _make_client(mock_groq, mock_openai, mock_ollama)
-        result = await client.ainvoke(["test"])
+        await client.ainvoke(["test"])
         assert mock_openai.ainvoke.call_count == 1
 
     asyncio.run(_run())
@@ -169,7 +167,7 @@ def test_groq_5xx_triggers_openai():
         mock_ollama = MagicMock()
 
         client, _ = _make_client(mock_groq, mock_openai, mock_ollama)
-        result = await client.ainvoke(["test"])
+        await client.ainvoke(["test"])
         assert mock_openai.ainvoke.call_count == 1
 
     asyncio.run(_run())
@@ -253,7 +251,8 @@ def test_complex_query_uses_gpt4o():
         importlib.reload(oai_mod)
         oai_mod._make_openai_llm(cfg, complexity="complex")
         call_kwargs = mock_chat.call_args[1]
-        assert call_kwargs.get("model") == "gpt-4o", f"Expected gpt-4o, got {call_kwargs.get('model')}"
+        assert call_kwargs.get("model") == "gpt-4o", \
+            f"Expected gpt-4o, got {call_kwargs.get('model')}"
     finally:
         if old is None:
             del sys.modules["langchain_openai"]
@@ -285,7 +284,8 @@ def test_simple_query_uses_gpt4o_mini():
         importlib.reload(oai_mod)
         oai_mod._make_openai_llm(cfg, complexity="simple")
         call_kwargs = mock_chat.call_args[1]
-        assert call_kwargs.get("model") == "gpt-4o-mini", f"Expected gpt-4o-mini, got {call_kwargs.get('model')}"
+        assert call_kwargs.get("model") == "gpt-4o-mini", \
+            f"Expected gpt-4o-mini, got {call_kwargs.get('model')}"
     finally:
         if old is None:
             del sys.modules["langchain_openai"]
@@ -569,14 +569,18 @@ def test_usage_recorded_on_state_given_to_constructor():
 
 
 def test_model_name_is_a_real_string_not_a_mock():
-    """A client object without a string model name is recorded as 'unknown', cost 0."""
+    """A client without a string model name is recorded as 'unknown' with an unknown cost.
+
+    The call cannot be attributed to a priced model, so its cost is None (reported as
+    "unknown" everywhere) rather than 0.0, which would read as free.
+    """
     async def _run():
         mock_groq = MagicMock()  # .model_name is an auto-created MagicMock, not a str
         mock_groq.ainvoke = AsyncMock(return_value=_mock_response())
         client, tracker = _make_client(mock_groq, None, None)
         await client.ainvoke(["test"])
         assert tracker.entries[0]["model"] == "unknown"
-        assert tracker.entries[0]["estimated_cost_usd"] == 0.0
+        assert tracker.entries[0]["estimated_cost_usd"] is None
 
     asyncio.run(_run())
 

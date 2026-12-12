@@ -24,6 +24,31 @@ SCHEMA_RULES = (
 )
 
 
+# Rules about the *shape* of the answer, as opposed to the schema. Each line targets a
+# measured failure group of the 2026-11-20 real-LLM run (docs/phase5-contracts.md):
+# group 1 "extra columns" (11 cases) and group 4 "top-N and ties ignored" (4 cases), plus
+# the date anchoring that made hc-007 answer for the wrong quarter.
+ANSWER_SHAPE_RULES = (
+    "Answer shape rules:\n"
+    "- Return exactly the columns the question asks for, in the order the question names "
+    "them, and nothing else. A column you only join, filter, group or sort on is not "
+    "returned unless the question asks for it: no id or key columns, no helper or "
+    "intermediate values, no extra metrics. \"Which X ...\" returns the name of X, not its "
+    "id; add one measure column only when the question names one (\"and the amount\", "
+    "\"with their descriptions\").\n"
+    "- Return the number of rows the question gives (\"the top 5\", \"3 customers\") with "
+    "that LIMIT. When it asks for the most or the highest without a number, return 5 rows.\n"
+    "- When the question says to include ties (\"include everyone tied at the cut-off\", "
+    "\"include any city tied at second place\"), or asks for the single top one where "
+    "several rows could share the top value, do not use LIMIT: compute "
+    "DENSE_RANK() OVER (ORDER BY <measure> DESC) in a subquery or CTE and keep the rows "
+    "whose rank is <= N (N = 1 for \"the most\").\n"
+    "- A relative period (\"last month\", \"the last full quarter\", \"year to date\") is "
+    "measured from the latest date present in the table being measured, not from today: "
+    "derive the bounds from MAX(<date column>) in a subquery instead of writing fixed dates."
+)
+
+
 def _one_line(value: Any) -> str:
     return " ".join(str(value or "").split())
 

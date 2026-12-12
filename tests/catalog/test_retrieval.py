@@ -7,7 +7,7 @@ import time
 import pytest
 
 from catalog.models import Catalog, CatalogColumn, CatalogRelationship, CatalogTable
-from catalog.retrieval import get_index, select_context, stem, tokenize
+from catalog.retrieval import _connectors, get_index, select_context, stem, tokenize
 
 SECRET_EMAIL = "zelda.fitzgerald@example.org"
 SECRET_SSN = "078-05-1120"
@@ -247,6 +247,18 @@ def test_bridge_and_lookup_tables_are_added(business):
     assert {"order_coupons", "shipments"} <= set(ctx.tables)
     ctx = select_context(business, "How many employees were hired in 2024?")
     assert ctx.reasons.get("departments") == "lookup"
+
+
+def test_connectors_offer_both_ways_to_join_two_matches(business):
+    index = get_index(business)
+    # prescriptions and clinics have no relationship; physicians joins both
+    assert _connectors(index, ["prescriptions", "clinics"], set()) == ["physicians"]
+    # nothing joins lab_results and wards in one hop: the Steiner bridge handles those
+    assert _connectors(index, ["lab_results", "wards"], set()) == []
+    assert _connectors(index, ["orders"], set()) == []
+    ctx = select_context(business, "diagnoses per admission ward")
+    assert {"diagnoses", "admissions", "wards"} <= set(ctx.tables)
+    assert ctx.reasons["patients"] == "bridge"
 
 
 def test_inferred_relationships_bridge_too():

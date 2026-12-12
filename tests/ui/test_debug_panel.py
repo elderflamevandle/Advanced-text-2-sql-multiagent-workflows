@@ -1,6 +1,5 @@
 """UI-003: Debugging Panel tests."""
-import pytest
-from unittest.mock import patch, AsyncMock, MagicMock
+from unittest.mock import patch
 
 
 def test_debug_panel_importable():
@@ -13,7 +12,6 @@ def test_debug_panel_importable():
 def test_debug_panel_collapsed_default_when_no_error(sample_agent_state):
     """expanded=False when retry_count=0 and error_log=None."""
     # Test the logic directly (not via AppTest — expander state requires live Streamlit)
-    from streamlit_app.components.debug_panel import render_debug_panel
     state = dict(sample_agent_state)
     # retry_count=0 and error_log=None -> auto_expand=False
     auto_expand = state.get("retry_count", 0) > 0 or state.get("error_log") is not None

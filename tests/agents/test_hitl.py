@@ -7,7 +7,7 @@ import asyncio
 import importlib
 import sys
 import types
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -39,6 +39,23 @@ def _reload_hitl(mock_langgraph_types=None):
     import agents.nodes.hitl as hitl_mod
     importlib.reload(hitl_mod)
     return hitl_mod
+
+
+@pytest.fixture(autouse=True)
+def _restore_langgraph_types():
+    """``_reload_hitl`` puts a mock ``langgraph.types`` in ``sys.modules`` and reloads the
+    hitl node against it. Without this fixture the mocked ``interrupt`` stays behind and
+    later tests (the API graph tests, which run the real hitl node) silently see a
+    MagicMock instead of LangGraph's interrupt."""
+    import langgraph.types as real_types
+
+    yield
+    sys.modules["langgraph.types"] = real_types
+    for key in [k for k in sys.modules if "hitl" in k]:
+        del sys.modules[key]
+    import agents.nodes.hitl as hitl_mod
+
+    importlib.reload(hitl_mod)
 
 
 # ---------------------------------------------------------------------------

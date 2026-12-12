@@ -35,9 +35,12 @@ dev = [
     "pytest>=9.0.0,<10.0.0",
     "pytest-mock>=3.14.0,<4.0.0",
     "ruff>=0.8.0,<1.0.0",
+    # tests/deploy validates the Helm chart's values.schema.json
+    "jsonschema>=4.0",
 ]
 mysql = ["mysql-connector-python>=9.0.0,<10.0.0"]
 postgresql = ["psycopg2-binary>=2.9.0,<3.0.0"]
+tracing = ["langfuse>=4.0,<5.0"]
 service = [
     "redis>=5.0.0",
     "langgraph-checkpoint-postgres>=2.0.0",
@@ -55,7 +58,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agents*", "api*", "database*", "graph*", "infra*", "llm*", "vector*", "evaluation*", "memory*", "utils*"]
+include = ["agents*", "api*", "catalog*", "database*", "evaluation*", "graph*", "infra*", "llm*", "memory*", "observability*", "utils*", "vector*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

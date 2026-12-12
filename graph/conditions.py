@@ -42,9 +42,15 @@ def llm_failed(state: AgentState) -> bool:
     return _error_type(state) == LLM_FAILURE
 
 
+def refused(state: AgentState) -> bool:
+    """True when the run declined to act (a write/DDL request, or blocked SQL)."""
+    return bool(state.get("refused")) or _error_type(state) == "blocked_query"
+
+
 def route_after_gatekeeper(state: AgentState) -> str:
-    """Route to schema_linker for SQL/follow_up, formatter for conversational/ambiguous."""
-    if llm_failed(state):
+    """Route to schema_linker for SQL/follow_up, formatter for conversational/ambiguous
+    and for a refusal (no SQL is planned, generated or run)."""
+    if llm_failed(state) or refused(state):
         return "formatter"
     if state.get("query_type") in ("conversational", "ambiguous"):
         return "formatter"

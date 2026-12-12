@@ -76,6 +76,52 @@ def test_pii_values_are_never_written(store, engine):
     assert "leak@example.org" not in dump
 
 
+def test_date_ranges_survive_a_save_and_load(store):
+    """The profiler fills min/max; without this the range is lost on the first reload."""
+    catalog = sample_catalog()
+    column = catalog.tables["customers"].column("segment")
+    column.min_value, column.max_value = "2024-07-01", "2026-08-29"
+    store.save(catalog)
+    loaded = store.load("tenant-a", "conn-1")
+    reloaded = loaded.tables["customers"].column("segment")
+    assert (reloaded.min_value, reloaded.max_value) == ("2024-07-01", "2026-08-29")
+
+
+def test_a_pii_columns_range_is_never_written(store, engine):
+    """A date of birth's min and max leak the age distribution: treat them as values."""
+    catalog = sample_catalog()
+    email = catalog.tables["customers"].column("email")
+    email.min_value, email.max_value = "1931-02-03", "2009-12-30"
+    store.save(catalog)
+    with engine.connect() as conn:
+        dump = repr(conn.execute(sa.text("SELECT * FROM t2s_catalog_columns")).all())
+    assert "1931-02-03" not in dump and "2009-12-30" not in dump
+    reloaded = store.load("tenant-a", "conn-1").tables["customers"].column("email")
+    assert reloaded.min_value is None and reloaded.max_value is None
+
+
+def test_a_store_written_before_the_range_columns_existed_is_migrated(tmp_path):
+    """create_all never alters an existing table, so an upgrade must add the columns."""
+    from catalog.store import CatalogStore, columns_table
+
+    url = f"sqlite+pysqlite:///{tmp_path / 'old.db'}"
+    old = sa.create_engine(url)
+    CatalogStore(old)                                   # current schema
+    with old.begin() as conn:                           # roll it back to the old one
+        for name in ("min_value", "max_value"):
+            conn.execute(sa.text(f"ALTER TABLE {columns_table.name} DROP COLUMN {name}"))
+    present = {c["name"] for c in sa.inspect(old).get_columns(columns_table.name)}
+    assert "min_value" not in present
+    old.dispose()
+
+    store = CatalogStore(sa.create_engine(url))         # the upgrade
+    catalog = sample_catalog()
+    catalog.tables["customers"].column("segment").min_value = "2024-07-01"
+    store.save(catalog)                                 # would fail without the migration
+    loaded = store.load("tenant-a", "conn-1")
+    assert loaded.tables["customers"].column("segment").min_value == "2024-07-01"
+
+
 def test_tenant_isolation(store):
     store.save(sample_catalog())
     assert store.load("tenant-b", "conn-1") is None

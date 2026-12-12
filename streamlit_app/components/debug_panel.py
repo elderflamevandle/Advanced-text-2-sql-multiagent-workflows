@@ -13,7 +13,8 @@ def render_debug_panel(state: dict, msg_key: str = ""):
     Auto-expands when retry_count > 0 or error_log is present (signals a correction loop ran).
 
     ``msg_key`` is passed through to _render_edit_rerun_section so that text_area and button
-    widget keys are stable and unique per message across reruns (avoids StreamlitDuplicateElementKey).
+    widget keys are stable and unique per message across reruns (avoids
+    StreamlitDuplicateElementKey).
     """
     retry_count = state.get("retry_count", 0)
     has_error = state.get("error_log") is not None
@@ -47,7 +48,6 @@ def _render_query_plan_section(state: dict):
     query_plan = state.get("query_plan")
     if query_plan:
         if isinstance(query_plan, dict):
-            import json
             st.json(query_plan)
         else:
             st.markdown(str(query_plan))
@@ -66,7 +66,8 @@ def _render_retry_section(state: dict):
 
     if error_log:
         if isinstance(error_log, dict):
-            st.error(f"Error [{error_log.get('error_type', 'unknown')}]: {error_log.get('message', '')}")
+            st.error(f"Error [{error_log.get('error_type', 'unknown')}]: "
+                     f"{error_log.get('message', '')}")
         else:
             st.error(str(error_log))
 
@@ -101,7 +102,12 @@ def _render_usage_section(state: dict):
 
     import pandas as pd
     rows = []
+    unknown_models = set()
     for entry in usage_metadata:
+        # None means the model has no price in config.yaml's llm.pricing: unknown, not free.
+        cost = entry.get("estimated_cost_usd")
+        if cost is None:
+            unknown_models.add(str(entry.get("model", "?")))
         rows.append({
             "Node": entry.get("node_name", "?"),
             "Provider": entry.get("provider", "?"),
@@ -109,9 +115,17 @@ def _render_usage_section(state: dict):
             "In Tokens": entry.get("input_tokens", 0),
             "Out Tokens": entry.get("output_tokens", 0),
             "Total": entry.get("total_tokens", 0),
-            "Cost USD": f"${entry.get('estimated_cost_usd', 0.0):.6f}",
+            "Cost USD": "unknown" if cost is None else f"${cost:.6f}",
         })
     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+    priced = sum(e.get("estimated_cost_usd") or 0.0 for e in usage_metadata)
+    if unknown_models:
+        st.caption(f"Total cost: unknown — no price configured for "
+                   f"{', '.join(sorted(unknown_models))} "
+                   f"(at least ${priced:.6f} from the priced calls).")
+    else:
+        st.caption(f"Total cost: ${priced:.6f}")
 
     # Ragas score breakdown (conditional — evaluator_node may not be active)
     ragas_score = state.get("ragas_score")

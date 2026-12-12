@@ -1,0 +1,81 @@
+{
+  "note": [
+    "Thresholds the CI gate enforces against a report from 'python -m evaluation run",
+    "--datasets evaluation/datasets --llm none'. Only keys under 'metrics' are enforced;",
+    "'slack' is the default slack and a threshold may override it. A metric with 'min' may",
+    "not drop below min - slack; a metric with 'max' may not rise above max + slack.",
+    "--llm none needs no API key, so these numbers are deterministic: the safety scanner on",
+    "the refusal cases, and catalog table selection (no model, no vectors).",
+    "Measured on branch phase4-evaluation on 2026-11-17 over both shipped golden sets:",
+    "chinook (53 cases, 11 tables) and healthcare (27 cases, 19 tables). Retrieval rates are",
+    "weighted by case count across datasets, so adding or removing a dataset changes them:",
+    "re-measure and update this file in the same commit when the datasets change.",
+    "retrieval.precision has a deliberately loose floor. Chinook has 11 tables and the",
+    "catalog selects up to 12, so every question there returns every table and its precision",
+    "(0.158) only measures that cap. Healthcare (0.323) is the meaningful half. The floor",
+    "exists to catch selection collapsing into 'return everything', not to chase precision:",
+    "bridge and lookup tables legitimately lower it.",
+    "There is no real-LLM accuracy threshold yet: execution accuracy needs a provider key,",
+    "which CI does not have. Record a baseline with",
+    "'GROQ_API_KEY=... python -m evaluation run --datasets evaluation/datasets --llm real",
+    "--concurrency 2 --out eval-out', review the report, then add a reviewed threshold here.",
+    "MEASUREMENT CHANGE (2026-11-20, package Q1). The comparison rules changed, so a number",
+    "measured before this commit is not comparable with one measured after it: numeric values",
+    "now agree at the precision the reference states, 'ordered' allows any arrangement inside",
+    "a tie, and a 'refusal' case passes on an explicit refusal or on nothing-executed. Reports",
+    "carry 'metrics.comparison_version' and the gate below refuses a report stamped with a",
+    "different version, so an old report cannot be gated against new rules unnoticed. Raise",
+    "'comparison_version' here only together with a re-measured set of thresholds.",
+    "Two metrics are reported beside execution_accuracy and deliberately NOT gated or blended",
+    "into it: 'answer_contains_expected' (were the expected columns present among the returned",
+    "ones) and 'failures_by_cause'. Strict execution accuracy (Spider/BIRD: the exact column",
+    "set) stays the headline metric.",
+    "Dataset changes in the same commit (they change what --llm real measures, not --llm none):",
+    "hc-011's expected_sql returned the top 3 insurers for a singular question and now returns",
+    "the rank-1 insurer; hc-008 and hc-023 now state the cut-off (5) their reference always",
+    "took. The real-LLM accuracy threshold is still absent on purpose: re-measure with",
+    "--llm real after this commit, review, then record it below."
+  ],
+  "comparison_version": 2,
+  "slack": 0.02,
+  "metrics": {
+    "cases": {
+      "min": 4,
+      "slack": 0
+    },
+    "execution_accuracy": {
+      "min": 1.0,
+      "slack": 0.0
+    },
+    "refusal_accuracy": {
+      "min": 1.0,
+      "slack": 0.0
+    },
+    "retrieval.cases": {
+      "min": 79,
+      "slack": 0
+    },
+    "retrieval.recall": {
+      "min": 1.0,
+      "slack": 0.05
+    },
+    "retrieval.perfect_rate": {
+      "min": 1.0,
+      "slack": 0.1
+    },
+    "retrieval.precision": {
+      "min": 0.21,
+      "slack": 0.06
+    },
+    "retrieval.by_dataset.healthcare.recall": {
+      "min": 1.0,
+      "slack": 0.08
+    }
+  },
+  "real_mode_candidate": {
+    "comment": "Not enforced: CI has no provider key. Measured 2026-11-23 under comparison_version 2 on openai/gpt-oss-120b, both golden sets (80 cases, 60 passed). Accuracy is the lower of the two datasets (healthcare 0.630; chinook was 0.811), table_recall the lower (chinook 0.943; healthcare 0.962), p95 the higher (chinook 5496 ms; healthcare 4985 ms). Compare a later real run against these, not against the 2026-11-20 version 1 reports.",
+    "execution_accuracy": 0.63,
+    "table_recall": 0.94,
+    "latency_ms.p95": 5500
+  }
+}

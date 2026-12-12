@@ -1,7 +1,7 @@
 """UI-001: Configuration Sidebar tests."""
 import os
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 
 def test_sidebar_renders_db_type_dropdown():
@@ -145,7 +145,7 @@ def test_registry_configuration_error_falls_back_to_legacy(mock_db_manager, monk
 
 def test_hitl_toggle_present():
     """render_sidebar imports without error; _DB_TYPES is defined with 4 entries."""
-    from streamlit_app.components.sidebar import _DB_TYPES, _REMOTE_TYPES, render_sidebar
+    from streamlit_app.components.sidebar import _DB_TYPES, render_sidebar
     assert callable(render_sidebar)
     assert len(_DB_TYPES) == 4
 

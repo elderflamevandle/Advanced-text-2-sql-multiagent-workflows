@@ -86,7 +86,8 @@ def test_ambiguous_clarification():
 
     state = make_agent_state("tell me something")
     llm_response = _make_llm_response(
-        {"category": "ambiguous", "intent": "unclear", "response": "Could you clarify what you mean?"}
+        {"category": "ambiguous", "intent": "unclear",
+         "response": "Could you clarify what you mean?"}
     )
 
     mock_llm = MagicMock()
@@ -284,3 +285,71 @@ def test_prompt_constant_exists():
     assert hasattr(mod, "_GATEKEEPER_PROMPT"), "_GATEKEEPER_PROMPT constant not found"
     assert isinstance(mod._GATEKEEPER_PROMPT, str), "_GATEKEEPER_PROMPT must be a string"
     assert len(mod._GATEKEEPER_PROMPT) > 0, "_GATEKEEPER_PROMPT must not be empty"
+
+
+# ---------------------------------------------------------------------------
+# Visible refusals (docs/phase5-contracts.md, failure group 6)
+# ---------------------------------------------------------------------------
+
+def test_write_request_is_marked_refused():
+    """chinook-049/050/051 ("Delete all customers from Brazil") came back as a plain
+    answer. The classifier's write_request flag now marks the state as a refusal."""
+    import agents.nodes.gatekeeper as mod
+
+    state = make_agent_state("Delete all customers from Brazil.")
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(return_value=_make_llm_response({
+        "category": "conversational",
+        "intent": "delete customers",
+        "response": "I can only run read-only queries.",
+        "write_request": True,
+    }))
+
+    with _patch_get_llm(mock_llm):
+        result = asyncio.run(mod.gatekeeper_node(state))
+
+    assert result["refused"] is True
+    assert "only reads data" in result["refusal_reason"]
+    assert result["query_type"] == "conversational"
+    # The formatter writes the user-facing message, so no answer is set here.
+    assert result.get("final_answer") is None
+    assert "write_request" in mod._GATEKEEPER_PROMPT
+
+
+@pytest.mark.parametrize("question", [
+    "customers who dropped off last month",
+    "show deleted accounts",
+    "which tracks were removed from the catalogue",
+])
+def test_reading_question_about_removed_things_is_not_refused(question):
+    """The Phase 1 lesson: a refusal is about what the question asks the system to DO.
+    A read question that merely mentions deletion is answered."""
+    import agents.nodes.gatekeeper as mod
+
+    state = make_agent_state(question)
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(return_value=_make_llm_response(
+        {"category": "sql", "intent": "lookup", "response": "", "write_request": False}))
+
+    with _patch_get_llm(mock_llm):
+        result = asyncio.run(mod.gatekeeper_node(state))
+
+    assert result["query_type"] == "sql"
+    assert not result.get("refused")
+    assert result.get("refusal_reason") is None
+
+
+def test_conversational_without_write_request_is_not_a_refusal():
+    """"Hello" is conversational, not declined."""
+    import agents.nodes.gatekeeper as mod
+
+    state = make_agent_state("hello there")
+    mock_llm = MagicMock()
+    mock_llm.ainvoke = AsyncMock(return_value=_make_llm_response(
+        {"category": "conversational", "intent": "greeting", "response": "Hi!"}))
+
+    with _patch_get_llm(mock_llm):
+        result = asyncio.run(mod.gatekeeper_node(state))
+
+    assert not result.get("refused")
+    assert result["final_answer"] == "Hi!"

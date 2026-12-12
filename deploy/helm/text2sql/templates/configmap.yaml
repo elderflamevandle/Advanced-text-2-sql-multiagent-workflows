@@ -1,0 +1,46 @@
+{{- include "text2sql.assertNoLiteralSecrets" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "text2sql.fullname" . }}-config
+  labels:
+    {{- include "text2sql.labels" . | nindent 4 }}
+data:
+  # Non-secret T2S_* settings. A password must never appear here: a ConfigMap is readable
+  # by anyone who can read ConfigMaps in this namespace.
+  T2S_ALLOW_PRIVATE_HOSTS: {{ .Values.settings.allowPrivateHosts | quote }}
+  T2S_ALLOW_FILE_DATABASES: {{ .Values.settings.allowFileDatabases | quote }}
+  T2S_RATE_LIMIT_FAIL_MODE: {{ .Values.settings.rateLimitFailMode | quote }}
+  T2S_RATE_LIMIT_PER_MINUTE: {{ .Values.settings.rateLimitPerMinute | quote }}
+  T2S_MAX_CONCURRENT_QUERIES: {{ .Values.settings.maxConcurrentQueries | quote }}
+  T2S_REQUEST_TIMEOUT_SECONDS: {{ .Values.settings.requestTimeoutSeconds | quote }}
+  T2S_MAX_RESULT_ROWS: {{ .Values.settings.maxResultRows | quote }}
+  T2S_MAX_OPEN_CONNECTIONS: {{ .Values.settings.maxOpenConnections | quote }}
+  T2S_CONNECTION_IDLE_TTL: {{ .Values.settings.connectionIdleTtl | quote }}
+  T2S_CHECKPOINT_POOL_SIZE: {{ .Values.settings.checkpointPoolSize | quote }}
+  T2S_CORS_ORIGINS: {{ .Values.settings.corsOrigins | quote }}
+  T2S_LOG_LEVEL: {{ .Values.settings.logLevel | quote }}
+  T2S_TRACING_ENABLED: {{ .Values.settings.tracingEnabled | quote }}
+  T2S_TRACE_CONTENT: {{ .Values.settings.traceContent | quote }}
+  {{- if .Values.settings.redisUrl }}
+  T2S_REDIS_URL: {{ .Values.settings.redisUrl | quote }}
+  {{- end }}
+  {{- with .Values.sso }}
+  {{- if .issuer }}
+  T2S_SSO_ISSUER: {{ .issuer | quote }}
+  T2S_SSO_CLIENT_ID: {{ required "sso.clientId is required when sso.issuer is set" .clientId | quote }}
+  T2S_SSO_REDIRECT_URI: {{ required "sso.redirectUri is required when sso.issuer is set" .redirectUri | quote }}
+  {{- if .groupClaim }}
+  T2S_SSO_GROUP_CLAIM: {{ .groupClaim | quote }}
+  {{- end }}
+  {{- if .allowedDomains }}
+  T2S_SSO_ALLOWED_DOMAINS: {{ .allowedDomains | quote }}
+  {{- end }}
+  {{- if .scopes }}
+  T2S_SSO_SCOPES: {{ .scopes | quote }}
+  {{- end }}
+  {{- if .sessionTtlSeconds }}
+  T2S_SSO_SESSION_TTL_SECONDS: {{ .sessionTtlSeconds | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}

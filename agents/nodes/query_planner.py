@@ -4,7 +4,12 @@ import logging
 import re
 from typing import Any
 
-from agents.prompt_context import SCHEMA_RULES, extra_context, schema_prompt
+from agents.prompt_context import (
+    ANSWER_SHAPE_RULES,
+    SCHEMA_RULES,
+    extra_context,
+    schema_prompt,
+)
 from graph.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -40,14 +45,20 @@ _CLARIFICATION_BLOCK = """
 Also include these two keys:
   "needs_clarification"    : true or false
   "clarification_question" : string (empty when needs_clarification is false)
-Set "needs_clarification" to true ONLY when the question cannot be answered from the listed \
-schema without guessing between materially different readings that would give different \
-results (for example two unrelated columns could both be the "amount" asked for). \
-Never ask when a sensible default resolves it: an unstated time range means all time, an \
-unstated sort order or row limit is your choice, "top" means highest first. Never ask about \
-SQL details, and never ask again when the question already contains the user's answer to an \
-earlier clarification. When true, "clarification_question" is one short question that names \
-the options, and the other keys still hold your best-guess plan.
+Answer the question whenever it has one sensible reading, and state the assumption you \
+made in the plan rather than asking. Resolve an unstated detail with the obvious default: \
+no time range means all time, "top" means highest first, a share or percentage is the part \
+over the whole times 100, and when two columns could serve the same filter or grouping use \
+the one on the table that carries the measure (for revenue by place, the invoice's own \
+billing column). Set "needs_clarification" to true ONLY when the question names a metric, \
+an entity or a period that the schema cannot supply at all, so that two readings give \
+materially different numbers and no default is defensible - for example "the most popular \
+artist" when nothing in the schema measures popularity, or "show me the top ones" with no \
+entity and no metric. Never ask about SQL details, never ask because a question is \
+imprecise about something you can default, and never ask again when the question already \
+contains the user's answer to an earlier clarification. When true, \
+"clarification_question" is one short question that names the options, and the other keys \
+still hold your best-guess plan.
 """
 
 _CLARIFICATION_MAX_CHARS = 500
@@ -118,7 +129,8 @@ async def query_planner_node(state: AgentState) -> dict:
     may_clarify = _clarification_enabled() and not state.get("reselect_count")
     if may_clarify:
         system_content += _CLARIFICATION_BLOCK
-    system_content += f"\n{SCHEMA_RULES}" + extra_context(state, previous_attempt=True)
+    system_content += f"\n{SCHEMA_RULES}\n\n{ANSWER_SHAPE_RULES}"
+    system_content += extra_context(state, previous_attempt=True)
 
     llm = get_llm(node="query_planner", state=state)
     messages = [

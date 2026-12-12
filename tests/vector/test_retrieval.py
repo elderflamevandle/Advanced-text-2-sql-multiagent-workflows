@@ -1,8 +1,9 @@
-"""Unit tests for BaseRetriever, PineconeRetriever, ChromaRetriever, get_retriever (VECTOR-001, VECTOR-003)."""
+"""Unit tests for BaseRetriever, PineconeRetriever, ChromaRetriever and get_retriever
+(VECTOR-001, VECTOR-003)."""
 from __future__ import annotations
 
 import sys
-from types import ModuleType, SimpleNamespace
+from types import ModuleType
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -95,7 +96,8 @@ class TestFactory:
 
     def test_factory_with_api_key(self, monkeypatch):
         monkeypatch.setenv("PINECONE_API_KEY", "test-key")
-        fake_mod, mock_index, mock_pc, MockPinecone, MockSpec = _fake_pinecone_module(has_index_return=True)
+        (fake_mod, mock_index, mock_pc, MockPinecone,
+         MockSpec) = _fake_pinecone_module(has_index_return=True)
         with patch.dict(sys.modules, {"pinecone": fake_mod}), \
              patch("vector.embeddings.EmbeddingGenerator.__init__", return_value=None):
             result = get_retriever()
@@ -106,7 +108,8 @@ class TestPineconeIndexCreation:
     def test_pinecone_index_creation(self, monkeypatch):
         """PineconeRetriever.__init__ calls create_index when has_index() returns False."""
         monkeypatch.setenv("PINECONE_API_KEY", "test-key")
-        fake_mod, mock_index, mock_pc, MockPinecone, MockSpec = _fake_pinecone_module(has_index_return=False)
+        (fake_mod, mock_index, mock_pc, MockPinecone,
+         MockSpec) = _fake_pinecone_module(has_index_return=False)
         with patch.dict(sys.modules, {"pinecone": fake_mod}), \
              patch("vector.embeddings.EmbeddingGenerator.__init__", return_value=None):
             PineconeRetriever()
@@ -119,7 +122,8 @@ class TestPineconeIndexCreation:
     def test_pinecone_index_already_exists(self, monkeypatch):
         """PineconeRetriever.__init__ does NOT call create_index when has_index() is True."""
         monkeypatch.setenv("PINECONE_API_KEY", "test-key")
-        fake_mod, mock_index, mock_pc, MockPinecone, MockSpec = _fake_pinecone_module(has_index_return=True)
+        (fake_mod, mock_index, mock_pc, MockPinecone,
+         MockSpec) = _fake_pinecone_module(has_index_return=True)
         with patch.dict(sys.modules, {"pinecone": fake_mod}), \
              patch("vector.embeddings.EmbeddingGenerator.__init__", return_value=None):
             PineconeRetriever()
@@ -163,13 +167,15 @@ class TestRetrieveTwoStage:
         # Stage 2 returns column matches
         stage2_result = {
             "matches": [
-                {"metadata": {"table_name": "Invoice", "column_name": "Total", "data_type": "NUMERIC", "sample_values": "[]"}, "score": 0.8}
+                {"metadata": {"table_name": "Invoice", "column_name": "Total",
+                              "data_type": "NUMERIC", "sample_values": "[]"},
+                 "score": 0.8}
             ]
         }
         retriever._index.query.side_effect = [stage1_result, stage2_result]
         retriever.register_schema("test-ns", sample_schema)
 
-        result = retriever.retrieve_tables("show me invoices", "test-ns", top_k=5)
+        retriever.retrieve_tables("show me invoices", "test-ns", top_k=5)
 
         assert retriever._index.query.call_count == 2
         first_call = retriever._index.query.call_args_list[0]
@@ -227,7 +233,8 @@ class TestVectorIdFormat:
         """Table vector IDs must be namespace::table_name."""
         retriever, mock_pc, _ = _make_pinecone_retriever(has_index=True)
         retriever._index.describe_index_stats.return_value = {"namespaces": {}}
-        retriever._embedder.embed_documents.side_effect = lambda texts: [[0.1] * 1024 for _ in texts]
+        retriever._embedder.embed_documents.side_effect = (
+            lambda texts: [[0.1] * 1024 for _ in texts])
 
         retriever.embed_schema(sample_schema, "mydb")
 
@@ -243,7 +250,8 @@ class TestVectorIdFormat:
         """Column vector IDs must be namespace::table_name::col_name."""
         retriever, mock_pc, _ = _make_pinecone_retriever(has_index=True)
         retriever._index.describe_index_stats.return_value = {"namespaces": {}}
-        retriever._embedder.embed_documents.side_effect = lambda texts: [[0.1] * 1024 for _ in texts]
+        retriever._embedder.embed_documents.side_effect = (
+            lambda texts: [[0.1] * 1024 for _ in texts])
 
         retriever.embed_schema(sample_schema, "mydb")
 

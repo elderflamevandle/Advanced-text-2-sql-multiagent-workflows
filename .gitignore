@@ -45,3 +45,6 @@ Thumbs.db
 
 # Local service state (default metadata store and SQLite checkpoints)
 .t2s/
+
+# Streamlit secrets (API keys) - set them in the Community Cloud app settings
+.streamlit/secrets.toml

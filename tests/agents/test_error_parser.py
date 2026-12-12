@@ -1,5 +1,4 @@
 """TDD RED tests for utils/error_parser.py — ERROR-001 taxonomy and classification."""
-import pytest
 
 
 # ---------------------------------------------------------------------------

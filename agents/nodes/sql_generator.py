@@ -4,7 +4,7 @@ import logging
 import re
 from typing import Optional
 
-from agents.prompt_context import extra_context, schema_prompt
+from agents.prompt_context import ANSWER_SHAPE_RULES, extra_context, schema_prompt
 from graph.state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -32,11 +32,16 @@ Rules:
 3. Use only the tables and columns listed in the schema context. Never invent names.
 4. Prefer the listed joins when tables have to be combined.
 5. When the schema context lists values for a column, use them verbatim in filters.
-6. Output format (use exactly these labels):
+6. The question, not the plan, decides the columns and the rows: when the plan \
+selects more columns than the question asks for, or uses LIMIT where the question \
+asks for ties, follow the rules below and drop what the question did not ask for.
+7. Output format (use exactly these labels):
    SQL:
    <the sql statement>
    EXPLANATION:
    <1-2 sentence plain-English explanation of what the query does>
+
+{answer_shape_rules}
 """
 
 # ---------------------------------------------------------------------------
@@ -44,8 +49,10 @@ Rules:
 # ---------------------------------------------------------------------------
 
 _DIALECT_REMINDERS: dict[str, str] = {
-    "postgres": "Use ILIKE for case-insensitive. Use TO_CHAR() for dates. Use || for concatenation.",
-    "mysql": "Use DATE_FORMAT() for dates. Use CONCAT() for concatenation. Use LIKE (case-insensitive by default).",
+    "postgres": ("Use ILIKE for case-insensitive. Use TO_CHAR() for dates. "
+                 "Use || for concatenation."),
+    "mysql": ("Use DATE_FORMAT() for dates. Use CONCAT() for concatenation. "
+              "Use LIKE (case-insensitive by default)."),
     "sqlite": "Use strftime() for dates. Use || for concatenation. No ILIKE — use LOWER().",
     "duckdb": "Use strptime() for date parsing. Supports QUALIFY for window filtering. Use ILIKE.",
 }
@@ -98,6 +105,7 @@ async def sql_generator_node(state: AgentState) -> dict:
         schema_context=schema_context,
         db_type=db_type,
         dialect_reminder=dialect_reminder,
+        answer_shape_rules=ANSWER_SHAPE_RULES,
     ) + extra_context(state, previous_attempt=True)
 
     llm = get_llm(node="sql_generator", state=state)

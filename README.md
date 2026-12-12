@@ -204,6 +204,41 @@ print(result["generated_sql"])
 
 ---
 
+## Deploy the demo on Streamlit Community Cloud
+
+The Streamlit app can run as a public demo on [Streamlit Community Cloud](https://share.streamlit.io). Visitors get the bundled Chinook sample database and ask questions in the browser. Nothing has to be installed on their side.
+
+Demo mode (`T2S_DEMO_MODE`) is what makes a public link safe:
+
+- Only the sample database can be used. Database hosts on private networks and file paths outside `data/` are refused.
+- The app's API key stays on the server. The key fields in the sidebar start empty and are only for a visitor's own key.
+- Questions on the app's key are limited, per session and per hour. Visitors who paste their own Groq key are not limited.
+- An optional password keeps the app to people you give it to.
+
+To deploy:
+
+1. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub and click **Create app**.
+2. Pick this repository, branch `main`, and main file path `streamlit_app/app.py`.
+3. Under **Advanced settings**, choose Python 3.12 and paste the secrets below.
+4. Click **Deploy**. The first build takes a few minutes. Your app gets a `*.streamlit.app` URL to share.
+
+```toml
+T2S_DEMO_MODE = "true"
+GROQ_API_KEY = "gsk_..."                     # the app's shared key; leave out to make visitors bring their own
+T2S_DEMO_MAX_QUESTIONS_PER_SESSION = "20"    # optional, default 20
+T2S_DEMO_MAX_QUESTIONS_PER_HOUR = "200"      # optional, default 200, across all visitors
+# T2S_DEMO_PASSWORD = "choose-one"           # optional: ask for a password first
+```
+
+Dependencies come from `streamlit_app/requirements.txt`. Community Cloud reads it before the `uv.lock` in the repository root. Every push to `main` redeploys the app.
+
+Things to know:
+
+- The question limits live in the app's memory. They reset when the app restarts, and each app instance counts separately. Set a spending limit on the Groq account as well.
+- Sessions, connections and the query log are kept in a temporary store that is wiped on restart.
+- The app sleeps after a period without visitors, and the next visitor waits while it starts again.
+- To test the demo settings locally, put the same values in `.streamlit/secrets.toml`. That file is git-ignored; never commit it.
+
 ## Running as a service
 
 The same pipeline can run as an HTTP API that several tenants share. Each tenant has its own API key, its own database connections and its own conversation threads. The Streamlit app does not need any of this.
@@ -221,6 +256,8 @@ The same pipeline can run as an HTTP API that several tenants share. Each tenant
 | `T2S_RATE_LIMIT_PER_MINUTE` | `60` | Requests per minute for each tenant on the query endpoints. |
 | `T2S_MAX_CONCURRENT_QUERIES` | `8` | Queries one tenant may have running at the same time. |
 | `T2S_ALLOW_FILE_DATABASES` | `false` | Lets tenants register SQLite or DuckDB file paths. Leave it off unless you are the only tenant. |
+| `T2S_ALLOW_PRIVATE_HOSTS` | `false` | Lets tenants register a database whose host is on a private or loopback address. Needed for a database inside the same cluster or Compose network; it removes that check for every tenant. |
+| `T2S_SSO_*` | none | Optional OIDC single sign-on. The `/v1/sso/*` routes are switched off unless `T2S_SSO_ISSUER`, `T2S_SSO_CLIENT_ID`, `T2S_SSO_CLIENT_SECRET` and `T2S_SSO_REDIRECT_URI` are all set. See `.env.example`. |
 
 Generate the two keys like this:
 
@@ -254,6 +291,53 @@ pip install -e ".[service,postgresql,mysql]"
 export T2S_SECRET_KEY=... T2S_ADMIN_API_KEY=...
 uvicorn api.main:app --port 8000
 ```
+
+### Run the optional Streamlit demo alongside it
+
+```bash
+docker compose --profile demo up
+```
+
+The demo runs the pipeline in-process against the bundled sample database on port 8501. It does not use the API and is not meant to be exposed.
+
+### Deploy to Kubernetes
+
+There is a Helm chart in `deploy/helm/text2sql`. It installs the API only: PostgreSQL (metadata and checkpoints) and Redis (rate limits and cache) are expected to exist already and are reached through URLs you put in a Kubernetes Secret.
+
+Create the Secret first, then install:
+
+```bash
+kubectl -n text2sql create secret generic text2sql-secrets \
+  --from-literal=T2S_SECRET_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')" \
+  --from-literal=T2S_ADMIN_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" \
+  --from-literal=T2S_METADATA_URL='postgresql+psycopg://t2s:PASSWORD@pg.internal:5432/t2s' \
+  --from-literal=T2S_CHECKPOINT_URL='postgresql://t2s:PASSWORD@pg.internal:5432/t2s' \
+  --from-literal=GROQ_API_KEY='...'
+
+helm install t2s deploy/helm/text2sql -n text2sql --create-namespace \
+  --set image.repository=registry.example.com/text2sql/api \
+  --set image.tag=2.0.0 \
+  --set secrets.existingSecret=text2sql-secrets \
+  --set settings.allowPrivateHosts=true
+```
+
+The chart takes secrets by reference only and fails the render if a literal secret is passed. `settings.allowPrivateHosts=true` is needed when the database is inside the cluster or the same VPC, because the connection registry refuses private addresses by default; it removes that check for every tenant, so leave it false if your tenants register only public databases.
+
+`deploy/helm/text2sql/README.md` covers upgrade, rollback, the probes, the read-only root filesystem and `values-production.example.yaml`. The chart has not been installed or linted with Helm in this repository — there is no Helm binary in the build environment — so run `helm lint` and `helm template` yourself before trusting it. The templates are checked by a small renderer in `tests/deploy/`.
+
+### Two documents a reviewer usually asks for
+
+- `docs/security-overview.md` — what data the service holds and where, what leaves the network on an LLM call, how database credentials are encrypted, how read-only access is enforced, tenant isolation, what is logged, and the known gaps.
+- `docs/load-test-2026-11.md` — the measured throughput and latency, how the load test runs without a provider key, the hardware caveat, and where the chart's resource defaults come from.
+
+To run the load test yourself:
+
+```bash
+python scripts/loadtest_server.py --out /tmp/t2s-load.json --port 8099 &
+python scripts/loadtest.py --session /tmp/t2s-load.json --concurrency 1,4,8,16,32 --requests 40
+```
+
+`scripts/loadtest_server.py` starts the real API with a scripted model in place of the LLM provider, so no provider key is needed and the numbers are repeatable. A 429 counts as a pass: the service is meant to shed load.
 
 ### Create a tenant and an API key
 

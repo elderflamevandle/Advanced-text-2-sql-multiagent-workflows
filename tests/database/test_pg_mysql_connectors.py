@@ -3,7 +3,7 @@ Tests for PostgreSQL and MySQL connectors (Plan 03).
 These tests run against mocked connections — no live database needed.
 """
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 
 # ---------------------------------------------------------------------------

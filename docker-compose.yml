@@ -29,6 +29,10 @@ services:
       T2S_MAX_CONCURRENT_QUERIES: ${T2S_MAX_CONCURRENT_QUERIES:-8}
       # Tenants register network databases only. Keep this false on a shared deployment.
       T2S_ALLOW_FILE_DATABASES: ${T2S_ALLOW_FILE_DATABASES:-false}
+      # The bundled PostgreSQL and any database in this Compose network have private
+      # addresses, which the connection registry refuses unless this is true.
+      T2S_ALLOW_PRIVATE_HOSTS: ${T2S_ALLOW_PRIVATE_HOSTS:-true}
+      T2S_LOG_LEVEL: ${T2S_LOG_LEVEL:-INFO}
     ports:
       - "${T2S_PORT:-8000}:8000"
     depends_on:
@@ -36,6 +40,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+    # The image already defines a HEALTHCHECK (GET /healthz); it is repeated here so
+    # `docker compose ps` reports it even when the image is overridden.
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
 
   postgres:
     image: postgres:16
@@ -63,6 +78,39 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Optional: the Streamlit demo UI, for a local look at the pipeline. It runs the
+  # pipeline in-process against the bundled sample database and does not use the API.
+  #   docker compose --profile demo up
+  demo:
+    profiles: ["demo"]
+    build:
+      context: .
+    image: text2sql-api:local
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # The demo reads a local SQLite file, so it needs both flags; it is not the API and
+      # is not meant to be exposed.
+      T2S_ALLOW_FILE_DATABASES: "true"
+      T2S_ALLOW_PRIVATE_HOSTS: "true"
+      T2S_METADATA_URL: sqlite://
+      T2S_DEMO_MODE: ${T2S_DEMO_MODE:-true}
+    command: ["streamlit", "run", "streamlit_app/app.py",
+              "--server.port=8501", "--server.address=0.0.0.0",
+              "--server.headless=true", "--browser.gatherUsageStats=false"]
+    ports:
+      - "${T2S_DEMO_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
 
 volumes:
   pgdata:

@@ -28,6 +28,11 @@ class CatalogColumn:
     cardinality: str | None = None             # "low" | "medium" | "high"
     is_pii: bool = False
     pii_reason: str | None = None
+    # Observed value range of a date/time column, as text. Both None unless profiled, and
+    # always None for PII columns: the range of a date of birth leaks the age distribution.
+    # New fields go last so existing positional constructions keep working.
+    min_value: str | None = None
+    max_value: str | None = None
 
 
 @dataclass

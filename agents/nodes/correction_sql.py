@@ -116,7 +116,8 @@ async def correction_sql_node(state: AgentState) -> dict:
         sql_part = re.sub(r"^SQL\s*:\s*", "", sql_part.strip(), flags=re.IGNORECASE).strip()
 
         # Strip markdown fences if present
-        sql_part = re.sub(r"```(?:sql)?\s*", "", sql_part, flags=re.IGNORECASE).replace("```", "").strip()
+        sql_part = (re.sub(r"```(?:sql)?\s*", "", sql_part, flags=re.IGNORECASE)
+                    .replace("```", "").strip())
 
         corrected_sql = sql_part if sql_part else current_sql
 
@@ -128,7 +129,8 @@ async def correction_sql_node(state: AgentState) -> dict:
 
         return {
             "generated_sql": corrected_sql,
-            "sql_explanation": f"[Correction attempt {retry_count + 1}] {explanation}" if explanation else None,
+            "sql_explanation": (f"[Correction attempt {retry_count + 1}] {explanation}"
+                                if explanation else None),
             "sql_history": history,
             "retry_count": retry_count + 1,
             "error_log": None,  # CRITICAL: always clear to prevent routing loop

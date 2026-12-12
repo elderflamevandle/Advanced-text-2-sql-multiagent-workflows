@@ -4,7 +4,7 @@ The scanner parses SQL with sqlglot and allows exactly one read-only query. It f
 closed: SQL that cannot be parsed is reported as unsafe.
 
 Exports:
-    scan_sql(sql, dialect=None) -> dict  — verdict for a SQL string
+    scan_sql(sql, dialect=None, policy=None, schema=None) -> dict  — verdict for a SQL string
     audit_blocked_query(sql, reason, user_query) -> None  — log blocked queries
 """
 from __future__ import annotations
@@ -205,7 +205,8 @@ def _executable_comment(root: exp.Expression) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def scan_sql(sql: str | None, dialect: str | None = None) -> dict:
+def scan_sql(sql: str | None, dialect: str | None = None, policy=None,
+             schema=None) -> dict:
     """Scan a SQL string and return a safety verdict.
 
     The SQL is safe only if it parses as exactly one read-only query: a SELECT,
@@ -217,13 +218,20 @@ def scan_sql(sql: str | None, dialect: str | None = None) -> dict:
         sql: The SQL string to scan. May be None or empty.
         dialect: The project's db_type ("sqlite", "duckdb", "postgresql", "mysql", ...).
             Unknown or missing values fall back to sqlglot's generic dialect.
+        policy: Optional ``governance.Role``. When given, a statement that passes the
+            read-only checks above is also checked against the role's table allowlist and
+            denied columns; a denial is reported in this same verdict shape with
+            ``statement_type == "POLICY"``. With no policy (the default) behaviour is
+            exactly as before: the access policy is not consulted at all.
+        schema: Optional schema mapping, used only to expand ``SELECT *`` for the policy
+            check (see ``governance.policy``). Ignored when ``policy`` is None.
 
     Returns:
         dict with keys:
             - safe (bool): True if the statement is allowed.
             - statement_type (str): "SELECT" / "WITH" for allowed queries; otherwise the
               offending type, e.g. "DROP", "DELETE", "MULTIPLE", "INTO", "LOCK",
-              "FUNCTION", "FILE_ACCESS", "UNPARSEABLE", "EMPTY".
+              "FUNCTION", "FILE_ACCESS", "UNPARSEABLE", "EMPTY", "POLICY".
             - reason (str | None): Human-readable reason if not safe.
     """
     if not isinstance(sql, str) or not sql.strip():
@@ -333,6 +341,18 @@ def scan_sql(sql: str | None, dialect: str | None = None) -> dict:
                 "FILE_ACCESS",
                 f"Reading files or URLs as tables is not allowed: {file_name!r}.",
             )
+
+    if policy is not None:
+        # Access policy, only when one is supplied: the read-only verdict above is
+        # unchanged, and the denial uses the same verdict shape so every caller keeps
+        # working. Imported here so database/ does not depend on governance/ at import
+        # time (and the answer path is untouched when no policy is in play).
+        from governance.policy import check_sql_against_policy
+
+        allowed, reason = check_sql_against_policy(sql, policy, db_type=dialect,
+                                                   schema=schema)
+        if not allowed:
+            return _verdict(False, "POLICY", reason)
 
     return _verdict(True, statement_type, None)
 

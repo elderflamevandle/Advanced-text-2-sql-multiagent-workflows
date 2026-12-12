@@ -1,0 +1,20 @@
+apiVersion: v2
+name: text2sql
+description: Multi-tenant natural-language-to-SQL API (FastAPI + LangGraph)
+type: application
+# version is the chart version; appVersion is the application version the default
+# image tag points at.
+version: 0.1.0
+appVersion: "2.0.0"
+kubeVersion: ">=1.25.0-0"
+home: https://github.com/your-org/text2sql
+sources:
+  - https://github.com/your-org/text2sql
+maintainers:
+  - name: text2sql maintainers
+keywords:
+  - text-to-sql
+  - langgraph
+  - fastapi
+annotations:
+  category: Analytics

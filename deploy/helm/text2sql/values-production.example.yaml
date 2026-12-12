@@ -1,0 +1,116 @@
+# A realistic production values file. Copy, change the names, keep the shape.
+# Nothing in here is a secret: the four credentials live in the Secret named below,
+# which you create and manage yourself.
+
+replicaCount: 3
+
+image:
+  repository: registry.internal.example.com/text2sql/api
+  tag: "2.0.0"
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: registry-internal
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 1m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+    cert-manager.io/cluster-issuer: letsencrypt-internal
+  hosts:
+    - host: text2sql.internal.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: text2sql-tls
+      hosts:
+        - text2sql.internal.example.com
+
+secrets:
+  existingSecret: text2sql-secrets
+  keys:
+    secretKey: T2S_SECRET_KEY
+    adminApiKey: T2S_ADMIN_API_KEY
+    metadataUrl: T2S_METADATA_URL
+    checkpointUrl: T2S_CHECKPOINT_URL
+    redisUrl: T2S_REDIS_URL
+    groqApiKey: GROQ_API_KEY
+    openaiApiKey: OPENAI_API_KEY
+    langfusePublicKey: ""
+    langfuseSecretKey: ""
+
+settings:
+  # The warehouse is in the same VPC, so its address is private.
+  allowPrivateHosts: true
+  allowFileDatabases: false
+  rateLimitFailMode: local
+  rateLimitPerMinute: 120
+  maxConcurrentQueries: 8
+  requestTimeoutSeconds: 120
+  maxResultRows: 200
+  maxOpenConnections: 50
+  corsOrigins: "https://analytics.internal.example.com"
+  logLevel: INFO
+  tracingEnabled: false
+  traceContent: false
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 12
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+networkPolicy:
+  enabled: true
+  ingressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+  allowDNS: true
+  allowAllEgress443: true
+  allowClusterDatabasePorts: [5432, 6379]
+  egressTo:
+    - to:
+        - ipBlock:
+            cidr: 10.40.0.0/16
+      ports:
+        - protocol: TCP
+          port: 5439
+
+serviceMonitor:
+  enabled: false
+
+nodeSelector:
+  workload: services
+
+tolerations: []
+
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelectorFromChart: true

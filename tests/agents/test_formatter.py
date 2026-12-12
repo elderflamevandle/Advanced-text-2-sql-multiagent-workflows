@@ -151,6 +151,133 @@ def test_no_rows_needs_no_llm_call():
     assert answer == "The query ran successfully but returned no rows."
 
 
+# --------------------------------------------------------------- sensitive result rows
+
+class _FakeColumn:
+    def __init__(self, name, is_pii=False):
+        self.name, self.is_pii = name, is_pii
+
+
+class _FakeTable:
+    def __init__(self, columns):
+        self.columns = columns
+
+
+class _FakeCatalogService:
+    """Stands in for catalog.service.CatalogService: one tenant, one connection."""
+
+    def __init__(self, columns):
+        self._tables = {"Customer": _FakeTable(columns)}
+
+    def catalog(self, tenant_id, connection_id):
+        return type("C", (), {"tables": self._tables})()
+
+
+def _run_with_catalog(state, llm, columns, *, allow=False):
+    import agents.services as services
+    service = _FakeCatalogService(columns)
+    with patch.object(services, "catalog_service", return_value=service), \
+         patch.object(formatter, "_send_sensitive_rows_to_llm", return_value=allow), \
+         patch.object(formatter, "_summarize_with_llm_enabled", return_value=True), \
+         patch("llm.fallback.get_llm", return_value=llm) as get_llm:
+        result = asyncio.run(formatter.formatter_node(state))
+    return result["final_answer"], get_llm
+
+
+def test_rows_from_a_sensitive_column_are_not_sent_to_the_model():
+    """The caller may see their own data; the model vendor is not entitled to it."""
+    llm = _llm_mock()
+    rows = [{"LastName": "Hol\u00fd", "total": 49.62}]
+    state = _state(db_results=rows, connection_id="conn-1", tenant_id="t1")
+    answer, get_llm = _run_with_catalog(
+        state, llm, [_FakeColumn("LastName", is_pii=True), _FakeColumn("total")])
+    assert get_llm.call_count == 0            # no provider call at all
+    assert llm.ainvoke.call_count == 0
+    assert "Hol\u00fd" in answer                # the caller still sees the real value
+
+
+def test_a_result_with_no_sensitive_column_is_still_summarised_by_the_model():
+    llm = _llm_mock("Total revenue was 49.62.")
+    state = _state(db_results=[{"total": 49.62}], connection_id="conn-1", tenant_id="t1")
+    answer, get_llm = _run_with_catalog(state, llm, [_FakeColumn("total")])
+    assert get_llm.call_count == 1
+    assert answer == "Total revenue was 49.62."
+
+
+def test_the_config_switch_permits_the_transfer_when_a_deployment_allows_it():
+    llm = _llm_mock("Hol\u00fd spent the most.")
+    rows = [{"LastName": "Hol\u00fd", "total": 49.62}]
+    state = _state(db_results=rows, connection_id="conn-1", tenant_id="t1")
+    answer, get_llm = _run_with_catalog(
+        state, llm, [_FakeColumn("LastName", is_pii=True)], allow=True)
+    assert get_llm.call_count == 1
+    assert answer == "Hol\u00fd spent the most."
+
+
+def test_a_qualified_column_name_is_matched_against_the_flagged_column():
+    llm = _llm_mock()
+    rows = [{"Customer.LastName": "Hol\u00fd"}]
+    state = _state(db_results=rows, connection_id="conn-1", tenant_id="t1")
+    _, get_llm = _run_with_catalog(state, llm, [_FakeColumn("LastName", is_pii=True)])
+    assert get_llm.call_count == 0
+
+
+def test_the_switch_defaults_to_not_sending_sensitive_rows():
+    """The default is the whole point: a deployment must opt in, not opt out."""
+    assert formatter._send_sensitive_rows_to_llm() is False
+
+
+def test_no_catalog_means_no_sensitivity_check_and_the_model_is_still_used():
+    """No catalog is "nothing known", not "nothing sensitive" -- but it must not break."""
+    llm = _llm_mock("Two artists.")
+    answer, get_llm = _run_with_catalog(_state(db_results=ROWS), llm, [])
+    assert get_llm.call_count == 1 and answer == "Two artists."
+
+
+def test_a_broken_catalog_never_breaks_the_answer():
+    import agents.services as services
+    boom = MagicMock()
+    boom.catalog.side_effect = RuntimeError("catalog store is down")
+    llm = _llm_mock("Two artists.")
+    state = _state(db_results=ROWS, connection_id="conn-1", tenant_id="t1")
+    with patch.object(services, "catalog_service", return_value=boom), \
+         patch.object(formatter, "_summarize_with_llm_enabled", return_value=True), \
+         patch("llm.fallback.get_llm", return_value=llm):
+        result = asyncio.run(formatter.formatter_node(state))
+    assert result["final_answer"] == "Two artists."
+
+
+def test_no_rows_carries_the_reason_the_result_was_empty():
+    """An empty answer must say why it is empty when the verifier knows."""
+    meta = {"row_count": 0,
+            "empty_result_reason": "No row has Customer.LastName = 'Holy'; the column "
+                                   "stores 'Hol\u00fd'."}
+    answer, _ = _run(_state(db_results=[], execution_metadata=meta))
+    assert "returned no rows" in answer
+    assert "stores 'Hol\u00fd'" in answer
+
+
+def test_the_empty_reason_is_not_repeated_when_the_answer_already_says_it():
+    reason = "That value does not exist in Customer.LastName."
+    meta = {"row_count": 0, "empty_result_reason": reason}
+    llm = _llm_mock(f"Nothing matched. {reason}")
+    answer, _ = _run(_state(db_results=[{"x": 1}], execution_metadata=meta), llm)
+    assert answer.count(reason) == 1
+
+
+@pytest.mark.parametrize("reason", [None, "", "   ", 42, ["a reason"]])
+def test_a_missing_or_malformed_reason_changes_nothing(reason):
+    meta = {"row_count": 0, "empty_result_reason": reason}
+    answer, _ = _run(_state(db_results=[], execution_metadata=meta))
+    assert answer == "The query ran successfully but returned no rows."
+
+
+def test_rows_returned_never_get_an_empty_reason_appended():
+    meta = {"row_count": 1, "empty_result_reason": "a value was corrected"}
+    answer, _ = _run(_state(db_results=[{"total": 7}], execution_metadata=meta), None, flag=False)
+    assert answer == "total: 7"
+
+
 def test_deterministic_single_value():
     answer, _ = _run(_state(db_results=[{"total": 2328.6}]), None, flag=False)
     assert answer == "total: 2328.6"
@@ -173,9 +300,11 @@ def _error(error_type, message="details", hint=""):
 
 
 def test_blocked_query_message():
+    """Blocked SQL ends as a visible refusal (docs/phase5-contracts.md, group 6): the
+    message says the system only reads data and the state carries the marker."""
     state = _state(error_log=_error("blocked_query", "DROP is not allowed"))
     answer, _ = _run(state)
-    assert "safety check blocked it" in answer
+    assert "only reads data" in answer
     assert "DROP is not allowed" in answer
     assert "attempt(s)" not in answer
 
@@ -230,3 +359,34 @@ def test_conversational_answer_is_kept():
 def test_conversational_default_when_nothing_set():
     answer, _ = _run(_state())
     assert answer == "I cannot answer that with the available database."
+
+
+# --- Path R: refusals (docs/phase5-contracts.md, failure group 6) ---------------
+
+def test_refused_state_produces_a_read_only_message():
+    state = _state(db_results=None, error_log=None)
+    state["refused"] = True
+    state["refusal_reason"] = "That request asks the database to be changed."
+    with patch("llm.fallback.get_llm") as get_llm:
+        result = asyncio.run(formatter.formatter_node(state))
+    answer = result["final_answer"]
+    assert "That request asks the database to be changed." in answer
+    assert "only reads data" in answer
+    assert "never inserts, updates or deletes" in answer
+    assert result["refused"] is True and result["refusal_reason"]
+    assert get_llm.call_count == 0, "a refusal never spends an LLM call"
+
+
+def test_blocked_query_from_the_executor_ends_as_a_refusal():
+    state = _state(error_log=_error("blocked_query", "DROP is not allowed"))
+    result = asyncio.run(formatter.formatter_node(state))
+    assert result["refused"] is True
+    assert "DROP is not allowed" in result["refusal_reason"]
+    assert "only reads data" in result["final_answer"]
+
+
+def test_a_plain_error_is_not_a_refusal():
+    state = _state(error_log=_error("syntax_error", "no such column: x"))
+    result = asyncio.run(formatter.formatter_node(state))
+    assert not result.get("refused")
+    assert "only reads data" not in result["final_answer"]

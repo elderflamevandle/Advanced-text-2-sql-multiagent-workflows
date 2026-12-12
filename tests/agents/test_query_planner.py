@@ -2,7 +2,6 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 
 from tests.agents.conftest import make_agent_state
 
@@ -55,7 +54,8 @@ def test_returns_json_plan():
     assert "query_plan" in result
     plan = result["query_plan"]
     assert isinstance(plan, dict)
-    required_keys = {"select", "from", "joins", "where", "group_by", "order_by", "limit", "ctes", "complexity"}
+    required_keys = {"select", "from", "joins", "where", "group_by", "order_by",
+                     "limit", "ctes", "complexity"}
     missing = required_keys - set(plan.keys())
     assert not missing, f"Missing keys in query_plan: {missing}"
 
@@ -133,5 +133,6 @@ def test_uses_resolved_query():
     call_args = mock_llm.ainvoke.call_args
     assert call_args is not None
     messages = call_args[0][0]  # first positional arg = list of messages
-    human_msgs = [m for m in messages if hasattr(m, "content") and "standalone rewritten question" in m.content]
+    human_msgs = [m for m in messages if hasattr(m, "content")
+                  and "standalone rewritten question" in m.content]
     assert human_msgs, "resolved_query value not found in HumanMessage content"

@@ -12,7 +12,7 @@ from api.context import install_log_record_factory
 from api.errors import install_error_handlers
 from api.limits import QueryAdmission
 from api.observability import RequestContextMiddleware
-from api.routes import admin, catalog as catalog_routes, connections, ops, query
+from api.routes import admin, catalog as catalog_routes, connections, ops, query, sso
 from api.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -24,6 +24,20 @@ async def _lifespan(app: FastAPI):
     state = app.state
     async with AsyncExitStack() as stack:
         await asyncio.to_thread(state.auth_store.ensure_schema)
+
+        # Access control, sessions and the audit log: built once here rather than on the
+        # first request that happens to need them, so a schema problem surfaces at
+        # startup instead of inside a user's query.
+        from api.auth import SessionStore
+        from governance import AuditStore, PolicyStore, set_audit_store
+        if getattr(state, "policy_store", None) is None:
+            state.policy_store = PolicyStore()
+        if getattr(state, "session_store", None) is None:
+            state.session_store = SessionStore()
+        audit_store = AuditStore()
+        for store in (state.policy_store, state.session_store, audit_store):
+            await asyncio.to_thread(store.ensure_schema)
+        set_audit_store(audit_store)
 
         owns_registry = False
         if state.registry is None:
@@ -43,6 +57,7 @@ async def _lifespan(app: FastAPI):
         try:
             yield
         finally:
+            set_audit_store(None)
             if owns_graph:
                 state.graph = None  # its checkpointer is closed by the exit stack
             if owns_registry:
@@ -103,6 +118,7 @@ def create_app(settings: Settings | None = None, *, registry=None, rate_limiter=
     app.include_router(connections.router)
     app.include_router(query.router)
     app.include_router(catalog_routes.router)
+    app.include_router(sso.router)
 
     if settings.cors_origin_list:  # off unless T2S_CORS_ORIGINS is set
         from fastapi.middleware.cors import CORSMiddleware

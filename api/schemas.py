@@ -102,8 +102,22 @@ class ErrorInfo(BaseModel):
 
 class Usage(BaseModel):
     total_tokens: int = 0
-    estimated_cost_usd: float = 0.0
+    # None when any call used a model with no price in config.yaml's llm.pricing: the cost
+    # is unknown, which is not the same as zero. Clients show "unknown".
+    estimated_cost_usd: float | None = 0.0
     calls: int = 0
+
+
+class NodeTiming(BaseModel):
+    node: str
+    duration_ms: float
+
+
+class Timings(BaseModel):
+    """Wall clock of the run and one entry per node execution, in order."""
+
+    total_ms: float = 0.0
+    nodes: list[NodeTiming] = []
 
 
 class PendingApproval(BaseModel):
@@ -111,9 +125,19 @@ class PendingApproval(BaseModel):
     explanation: str | None = None
 
 
+class SqlRepair(BaseModel):
+    """One conservative repair the verifier applied to the SQL before it ran."""
+
+    kind: str          # literal | identifier | limit
+    before: str = ""
+    after: str = ""
+    note: str = ""
+
+
 class QueryResponse(BaseModel):
     thread_id: str
-    status: Literal["completed", "awaiting_approval", "failed", "needs_clarification"]
+    status: Literal["completed", "awaiting_approval", "failed", "needs_clarification",
+                    "refused"]
     answer: str | None = None
     sql: str | None = None
     sql_explanation: str | None = None
@@ -127,7 +151,15 @@ class QueryResponse(BaseModel):
     query_id: str | None = None
     # Set with status "needs_clarification": answer it with a new query on the same thread.
     clarification_question: str | None = None
+    # Set with status "refused": why the run declined to act (a write request, blocked SQL).
+    refusal_reason: str | None = None
+    # Repairs the verifier applied to the SQL (empty when it changed nothing or is off).
+    sql_repairs: list[SqlRepair] = []
     tables_used: list[str] = []
+    # Total latency and the per-node breakdown of this run.
+    timings: Timings = Timings()
+    # Langfuse trace id, when tracing is enabled (observability/tracing.py).
+    trace_id: str | None = None
 
 
 # -- catalog and feedback ----------------------------------------------------

@@ -5,6 +5,7 @@ import os
 import weakref
 
 from llm.errors import LLMUnavailableError
+from observability import tracing
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +50,9 @@ class FallbackClient:
     def provider_names(self) -> list[str]:
         return [name for name, _ in self._providers]
 
-    def _record(self, provider_name: str, llm, usage: dict | None, state: dict | None) -> None:
+    def _record(self, provider_name: str, llm, usage: dict | None, state: dict | None) -> dict:
         usage = usage if isinstance(usage, dict) else {}
-        self._tracker.record(
+        return self._tracker.record(
             provider=provider_name,
             model=_model_name(llm),
             node_name=self._node_name,
@@ -81,16 +82,32 @@ class FallbackClient:
         last_exc: Exception | None = None
         last_index = len(self._providers) - 1
         for index, (provider_name, llm) in enumerate(self._providers):
-            try:
-                response = await llm.ainvoke(messages)
-            except Exception as exc:  # noqa: BLE001 - any provider failure triggers fallback
-                logger.warning("FallbackClient: %s failed (%s: %s); trying next provider",
-                               provider_name, type(exc).__name__, exc)
-                last_exc = exc
+            model = _model_name(llm)
+            response = None
+            # One span per provider attempt: provider, model and the token counts the
+            # provider reported. Never the messages. A tracing failure is swallowed.
+            with tracing.span(f"llm.{self._node_name}", as_type="generation", model=model,
+                              provider=provider_name, node_name=self._node_name):
+                try:
+                    response = await llm.ainvoke(messages)
+                except Exception as exc:  # noqa: BLE001 - any failure triggers fallback
+                    logger.warning("FallbackClient: %s failed (%s: %s); trying next provider",
+                                   provider_name, type(exc).__name__, exc)
+                    last_exc = exc
+                    tracing.set_attributes(error_type=type(exc).__name__)
+                else:
+                    entry = self._record(provider_name, llm,
+                                         getattr(response, "usage_metadata", None), state)
+                    tracing.set_attributes(
+                        input_tokens=entry.get("input_tokens"),
+                        output_tokens=entry.get("output_tokens"),
+                        total_tokens=entry.get("total_tokens"),
+                        estimated_cost_usd=entry.get("estimated_cost_usd"),
+                        cost_known=entry.get("estimated_cost_usd") is not None)
+            if response is None:
                 if index < last_index and RETRY_DELAY_SECONDS > 0:
                     await asyncio.sleep(RETRY_DELAY_SECONDS)
                 continue
-            self._record(provider_name, llm, getattr(response, "usage_metadata", None), state)
             if index > 0:
                 logger.warning("FallbackClient: served by %s (earlier providers failed) node=%s",
                                provider_name, self._node_name)

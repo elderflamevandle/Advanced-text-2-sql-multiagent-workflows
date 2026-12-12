@@ -5,7 +5,6 @@ import logging
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-import pytest
 
 from vector.embeddings import EmbeddingGenerator, build_column_text, build_table_text
 

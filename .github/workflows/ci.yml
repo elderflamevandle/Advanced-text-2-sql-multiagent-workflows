@@ -21,8 +21,8 @@ jobs:
           uv venv --clear
           uv pip install -e ".[dev]"
       - name: Lint
-        # Not blocking until the existing findings (long lines, unused imports) are cleaned up.
-        continue-on-error: true
+        # Blocking: the backlog of long lines and unused imports was cleared in phase 5,
+        # so a new finding is a new finding and should fail the build.
         run: uv run ruff check .
       - name: Unit tests
         # tests/vector needs the embedding model and a vector store; run those separately.
@@ -30,3 +30,36 @@ jobs:
         env:
           GROQ_API_KEY: test
           OPENAI_API_KEY: test
+
+  # Package A gate: the evaluation harness plus a keyless golden-set run. Deliberately no
+  # API key: --llm none runs only what needs no model (the safety scanner on the refusal
+  # cases and catalog table selection), and the gate fails when a metric drops below its
+  # baseline minus the slack recorded in evaluation/baseline.json.
+  evaluation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          uv venv --clear
+          uv pip install -e ".[dev]"
+      - name: Harness tests
+        run: uv run pytest -q -p no:cacheprovider tests/evaluation
+      - name: Golden-set run and baseline gate (no API key)
+        run: |
+          uv run python -m evaluation run \
+            --datasets evaluation/datasets \
+            --llm none --out "${RUNNER_TEMP}/eval" --quiet \
+          && uv run python -m evaluation gate \
+            --report "${RUNNER_TEMP}/eval/report.json" \
+            --baseline evaluation/baseline.json
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: evaluation-report
+          path: ${{ runner.temp }}/eval
+          if-no-files-found: warn

@@ -1,11 +1,9 @@
 """UI-002: Chat Interface tests."""
-import pytest
-from unittest.mock import MagicMock, patch, AsyncMock
+from unittest.mock import MagicMock, patch
 
 
 def test_build_initial_state_keys():
     """_build_initial_state returns dict with required keys and correct types."""
-    import streamlit as st
     fake_session = {
         "sidebar_db_type": "SQLite",
         "db_manager": None,
@@ -32,7 +30,8 @@ def test_handle_graph_interrupt_stores_hitl_state():
 
     # Build a fake GraphInterrupt with the expected structure
     mock_interrupt = MagicMock()
-    mock_interrupt.value = {"generated_sql": "SELECT * FROM Artist", "sql_explanation": "all artists"}
+    mock_interrupt.value = {"generated_sql": "SELECT * FROM Artist",
+                            "sql_explanation": "all artists"}
     fake_exc = GraphInterrupt((mock_interrupt,))
 
     # Use SimpleNamespace so attribute assignment works (st.session_state uses attrs, not dict keys)
@@ -71,7 +70,6 @@ def test_render_hitl_card_importable():
 def test_query_submission_adds_user_message():
     """submit_query adds a user message entry to session_state.messages."""
     # Unit-level: test _build_initial_state produces correct user_query
-    import streamlit as st
     fake_session = {"sidebar_db_type": "SQLite", "db_manager": None}
     with patch("streamlit.session_state", fake_session):
         from streamlit_app.components.chat import _build_initial_state

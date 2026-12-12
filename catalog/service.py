@@ -133,6 +133,8 @@ class CatalogService:
                     "sample_values": [str(v) for v in col.sample_values] if show else [],
                     "enum_values": ([str(v) for v in col.enum_values]
                                     if show and col.enum_values is not None else None),
+                    "min_value": col.min_value if show else None,
+                    "max_value": col.max_value if show else None,
                 })
             out["tables"].append({
                 "name": table.name,
